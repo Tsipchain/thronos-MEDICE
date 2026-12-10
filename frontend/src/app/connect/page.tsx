@@ -1,67 +1,106 @@
 'use client';
-import { useEffect, useState } from 'react';
+
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { connectDevice, discoverDeviceProfile, provisionDevice, scanDevices, sendTestReading, subscribeTemperature } from '@/lib/deviceConnection';
+import { registerDevice } from '@/lib/api';
+import { connectDevice, disconnectDevice, discoverDeviceProfile, scanDevices, subscribeTemperature, type BleDevice } from '@/lib/deviceConnection';
 
 export default function ConnectPage() {
   const router = useRouter();
+  const stopNotifications = useRef<null | (() => Promise<void>)>(null);
   const [patient, setPatient] = useState<any>(null);
-  const [deviceId, setDeviceId] = useState('THR-MEDICE-DEMO-001');
-  const [devices, setDevices] = useState<any[]>([]);
-  const [status, setStatus] = useState('');
+  const [devices, setDevices] = useState<BleDevice[]>([]);
+  const [selected, setSelected] = useState<BleDevice | null>(null);
   const [profile, setProfile] = useState<any>(null);
   const [lastReading, setLastReading] = useState<any>(null);
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const p = localStorage.getItem('medice_patient');
-    if (!p) return router.replace('/login');
-    setPatient(JSON.parse(p));
+    const raw = localStorage.getItem('medice_patient');
+    if (!raw || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
+    setPatient(JSON.parse(raw));
+    return () => { void stopNotifications.current?.(); };
   }, [router]);
 
-  const demoScan = async () => setDevices(await scanDevices('demo'));
-  const realScan = async () => setDevices(await scanDevices('standard_health_thermometer'));
+  const scan = async () => {
+    setBusy(true); setStatus('Αναζήτηση πραγματικών συσκευών Bluetooth…'); setDevices([]);
+    try {
+      const found = await scanDevices();
+      setDevices(found);
+      setStatus(found.length ? `Βρέθηκαν ${found.length} συσκευές.` : 'Δεν βρέθηκε συσκευή. Βεβαιώσου ότι είναι ενεργή και κοντά στο κινητό.');
+    } catch (error: any) {
+      setStatus(error?.message || 'Η σάρωση Bluetooth δεν είναι διαθέσιμη.');
+    } finally { setBusy(false); }
+  };
 
-  const register = async () => {
-    if (!patient?.id || !deviceId) return;
-    await connectDevice(deviceId);
-    const prof = await discoverDeviceProfile(deviceId);
-    setProfile(prof);
-    await provisionDevice({
-      patient_id: patient.id,
-      device_id: deviceId,
-      device_type: 'thermometer',
-      firmware_version: '0.1.0',
-      connection_mode: 'ble',
-      ble_profile: prof.profile,
-      service_uuids: prof.serviceUuids || [],
-      temperature_unit: 'C',
-    });
-    await sendTestReading(patient.id, deviceId);
-    setStatus('✅ Η συσκευή συνδέθηκε και στάλθηκε test reading.');
+  const connect = async (device: BleDevice) => {
+    if (!patient?.id) return;
+    setBusy(true); setStatus(`Σύνδεση με ${device.name || device.deviceId}…`);
+    try {
+      await connectDevice(device.deviceId);
+      const discovered = await discoverDeviceProfile(device.deviceId, device.name || '');
+      if (!['thronomedice-json', 'standard_health_thermometer'].includes(discovered.profile)) {
+        throw new Error('Η συσκευή συνδέθηκε, αλλά το πρωτόκολλο μέτρησής της δεν έχει ενσωματωθεί ακόμη. Δεν θα καταχωριστεί ούτε θα αποθηκευτεί εικονική μέτρηση.');
+      }
+      const row = { ...device, profile: discovered.profile };
+      await registerDevice({
+        patient_id: patient.id,
+        device_id: device.deviceId,
+        device_type: device.name || 'Bluetooth thermometer',
+        manufacturer: device.name || undefined,
+        model: device.name || undefined,
+        connection_mode: 'ble',
+        ble_profile: discovered.profile,
+        service_uuids_json: JSON.stringify(discovered.serviceUuids),
+        temperature_unit: 'C',
+      });
+      setSelected(row); setProfile(discovered); setStatus('Συνδέθηκε. Ενεργοποίησε τη ζωντανή λήψη μετρήσεων.');
+    } catch (error: any) {
+      await disconnectDevice(device.deviceId);
+      setStatus(error?.message || 'Δεν ολοκληρώθηκε η σύνδεση.');
+    } finally { setBusy(false); }
   };
 
   const startLive = async () => {
-    if (!patient?.id || !deviceId) return;
-    setStatus('📡 Live monitoring started...');
-    await subscribeTemperature(deviceId, patient.id, setLastReading);
+    if (!selected || !patient?.id) return;
+    setBusy(true); setStatus('Αναμονή πραγματικής μέτρησης από τη συσκευή…');
+    try {
+      stopNotifications.current = await subscribeTemperature(
+        selected.deviceId,
+        selected.name || '',
+        patient.id,
+        setLastReading,
+        profile,
+      );
+      setStatus('Η ζωντανή λήψη είναι ενεργή. Οι μετρήσεις αποστέλλονται με τον λογαριασμό σου.');
+    } catch (error: any) {
+      setStatus(error?.message || 'Δεν ξεκίνησε η ζωντανή λήψη.');
+    } finally { setBusy(false); }
   };
 
-  return <div className="p-6 max-w-xl mx-auto">
-    <h1 className="text-2xl font-bold mb-4">Σύνδεση Συσκευής</h1>
-    <div className="flex gap-2 mb-3">
-      <button onClick={demoScan} className="border px-3 py-2 rounded">🧪 Demo Scan</button>
-      <button onClick={realScan} className="border px-3 py-2 rounded">📶 Real BLE Scan</button>
+  const disconnect = async () => {
+    await stopNotifications.current?.(); stopNotifications.current = null;
+    if (selected) await disconnectDevice(selected.deviceId);
+    setSelected(null); setProfile(null); setStatus('Η συσκευή αποσυνδέθηκε.');
+  };
+
+  return <main className="mx-auto min-h-screen max-w-2xl px-4 py-8">
+    <Link href="/dashboard" className="text-sm font-semibold text-slate-500 hover:text-slate-900">← Πίσω στο προφίλ</Link>
+    <h1 className="mt-4 text-3xl font-bold text-slate-950">Συσκευές Bluetooth</h1>
+    <p className="mt-2 text-sm leading-6 text-slate-600">Ενεργό προφίλ: <strong>{patient?.name || '—'}</strong>. Αυτή η οθόνη δέχεται το ThronomedICE BLE προφίλ και θερμόμετρα που ακολουθούν πλήρως το πρότυπο Bluetooth Health Thermometer.</p>
+    <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+      Δεν καταχωρίζονται δοκιμαστικές ή τυχαίες τιμές. Η απλή ιστοσελίδα δεν παρέχει BLE. Η σύνδεση αυτής της οθόνης απαιτεί Android εφαρμογή με το Bluetooth plugin· στο iOS χρειάζεται η native εφαρμογή. ThermoDOC και Genial T31 έχουν ξεχωριστούς native αποκωδικοποιητές και δεν δηλώνονται ως υποστηριζόμενα από αυτή την οθόνη.
     </div>
-    <div className="space-y-2 mb-4">
-      {devices.map((d) => <button key={d.deviceId || d.device_id} onClick={() => setDeviceId(d.deviceId || d.device_id)} className="block border px-3 py-2 rounded w-full text-left">{d.name || d.deviceId || d.device_id}</button>)}
-    </div>
-    <input value={deviceId} onChange={e => setDeviceId(e.target.value)} className="w-full border p-2 rounded" />
-    <div className="flex gap-2 mt-3">
-      <button onClick={register} className="bg-slate-800 text-white px-4 py-2 rounded">Καταχώριση & Test</button>
-      <button onClick={startLive} className="bg-blue-700 text-white px-4 py-2 rounded">Start Live Monitoring</button>
-    </div>
-    {profile && <pre className="text-xs mt-3 bg-slate-100 p-2 rounded">{JSON.stringify(profile, null, 2)}</pre>}
-    {lastReading && <p className="mt-2 text-sm">🌡️ {lastReading.temperature?.toFixed?.(2) ?? lastReading.temperature}°C {lastReading.battery != null ? `🔋${lastReading.battery}%` : ''}</p>}
-    {status && <p className="mt-3 text-green-700">{status}</p>}
-  </div>;
+    <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap gap-3">
+        <button onClick={scan} disabled={busy || !!selected} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy && !selected ? 'Σάρωση…' : 'Σάρωση συσκευών'}</button>
+        {selected && <><button onClick={startLive} disabled={busy} className="rounded-lg bg-cyan-800 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Έναρξη μετρήσεων</button><button onClick={disconnect} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700">Αποσύνδεση</button></>}
+      </div>
+      {status && <p role="status" className="mt-4 text-sm text-slate-700">{status}</p>}
+      {!selected && devices.length > 0 && <div className="mt-4 space-y-2">{devices.map(device => <button key={device.deviceId} onClick={() => connect(device)} className="w-full rounded-xl border border-slate-200 p-3 text-left hover:border-cyan-700 hover:bg-cyan-50"><span className="block font-semibold text-slate-900">{device.name}</span><span className="mt-1 block break-all text-xs text-slate-500">{device.deviceId}</span></button>)}</div>}
+      {selected && <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm"><p><strong>Συσκευή:</strong> {selected.name}</p><p className="mt-1"><strong>Προφίλ:</strong> {profile?.profile}</p>{lastReading && (lastReading.error ? <p className="mt-3 text-red-700">{lastReading.error}</p> : <p className="mt-3 text-lg font-bold text-cyan-900">{lastReading.temperature?.toFixed?.(1)}°C</p>)}</div>}
+    </section>
+  </main>;
 }

@@ -71,10 +71,10 @@ npm run android    # opens in Android emulator
 
 ## Environment variables
 
-Set via EAS secrets (never commit credentials):
+The API origin is fixed in the app source to the ThronomedICE Railway API and cannot be changed from the Settings screen. Do not put an API token or service secret in the client build.
 
-```bash
-eas secret:create --scope project --name FCM_SERVER_KEY --value "your-key"
-```
+The current `app.json` still contains a placeholder EAS project ID. The iOS and Android Firebase configuration files are also absent from this repository and are required by the current Expo configuration. Until the real project ID and those files are supplied to the build environment, EAS cannot produce the signed app packages.
+
+Before sharing an APK or IPA, test account creation/login, each supported BLE device, reconnection, profile switching, permissions, payment return, and push-notification behavior on physical Android and iOS devices. The current source code alone is not evidence that a device protocol or release build works.
 
 The Railway API URL is set at runtime in the app’s Settings screen.

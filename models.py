@@ -122,6 +122,65 @@ class Device(Base):
     patient           = relationship("Patient", back_populates="devices")
 
 
+class PatientBilling(Base):
+    """Per-patient subscription state. Minors are free; adult access is paid."""
+    __tablename__ = "patient_billing"
+    id                      = Column(Integer, primary_key=True)
+    patient_id              = Column(Integer, ForeignKey("patients.id"), unique=True, nullable=False)
+    plan                    = Column(String, nullable=False, default="basic")  # basic | bp
+    status                  = Column(String, nullable=False, default="payment_required")
+    monthly_amount_cents    = Column(Integer, nullable=False, default=1000)
+    stripe_checkout_id      = Column(String, nullable=True, unique=True)
+    stripe_subscription_id  = Column(String, nullable=True, unique=True)
+    current_period_end      = Column(DateTime, nullable=True)
+    created_at              = Column(DateTime, default=datetime.utcnow)
+    updated_at              = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PatientHealthIdentifier(Base):
+    """Lookup-only pseudonymous identifier; raw AMKA/health IDs are never persisted here."""
+    __tablename__ = "patient_health_identifiers"
+    id               = Column(Integer, primary_key=True)
+    patient_id       = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    identifier_type  = Column(String, nullable=False)
+    identifier_hmac  = Column(String, nullable=False, unique=True, index=True)
+    country          = Column(String, nullable=False, default="GR")
+    created_at       = Column(DateTime, default=datetime.utcnow)
+
+
+class PatientPreferences(Base):
+    __tablename__ = "patient_preferences"
+    id                       = Column(Integer, primary_key=True)
+    patient_id               = Column(Integer, ForeignKey("patients.id"), unique=True, nullable=False)
+    language                 = Column(String, nullable=False, default="el")
+    preferred_environment    = Column(String, nullable=False, default="no_preference")
+    mobility_assistance      = Column(Boolean, nullable=False, default=False)
+    interpreter_required    = Column(Boolean, nullable=False, default=False)
+    interpreter_language     = Column(String, nullable=True)
+    updated_at               = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class HospitalConsent(Base):
+    """Auditable, revocable patient/guardian consent; only a salted digest is anchored."""
+    __tablename__ = "hospital_consents"
+    consent_id          = Column(String, primary_key=True)
+    patient_id          = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    guardian_id         = Column(Integer, ForeignKey("guardians.id"), nullable=False)
+    hospital_id         = Column(Integer, ForeignKey("hospitals.id"), nullable=False)
+    consenting_role     = Column(String, nullable=False)  # guardian | patient
+    signer_name         = Column(String, nullable=False)
+    consent_version     = Column(String, nullable=False)
+    scopes_json         = Column(String, nullable=False)
+    consent_payload_json = Column(String, nullable=False)
+    signed_at           = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at          = Column(DateTime, nullable=False)
+    revoked_at          = Column(DateTime, nullable=True)
+    consent_hash        = Column(String, nullable=False)
+    anchor_tx_id        = Column(String, nullable=True)
+    anchor_status       = Column(String, nullable=False, default="pending")
+    created_at          = Column(DateTime, default=datetime.utcnow)
+
+
 class Hospital(Base):
     """Hospital node for Thronos MEDICE network."""
     __tablename__ = "hospitals"
@@ -285,6 +344,7 @@ class ResellerCreate(BaseModel):
 class ActivateDeviceRequest(BaseModel):
     code:        str   # "THR-XXXX-YYYY-ZZZZ"
     guardian_id: int
+    patient_id:  int
 
 
 class GenerateCodesRequest(BaseModel):

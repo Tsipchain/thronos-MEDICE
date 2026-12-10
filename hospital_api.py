@@ -1,18 +1,24 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
-from typing import Optional
 import os
-import httpx
-import secrets
 import hashlib
+import hmac
+import json
 
-from models import Base, Patient, FeverEvent, HospitalAccess, TempReading, FeverEventOut, HEALTH_ID_TYPES, Hospital
+from models import Patient, PatientHealthIdentifier, PatientPreferences, HospitalConsent, FeverEvent, HospitalAccess, TempReading, HEALTH_ID_TYPES, Hospital
 from validators import validate_health_id
 
 router = APIRouter(prefix="/hospital", tags=["hospital"])
 
-HOSPITAL_API_KEY = os.getenv("HOSPITAL_API_KEY", "")
+class PatientLookupInput(BaseModel):
+    health_id_type: str
+    health_id: str = Field(min_length=4, max_length=40)
+
+
+class ConsentAccessInput(BaseModel):
+    consent_id: str = Field(min_length=20, max_length=64)
 
 
 def get_db():
@@ -42,45 +48,31 @@ def _has_access(patient_id: int, hospital_id: int, db: Session) -> bool:
     ).first() is not None
 
 
+def _active_consent(patient_id: int, hospital_id: int, db: Session) -> HospitalConsent | None:
+    now = datetime.utcnow()
+    return db.query(HospitalConsent).filter(
+        HospitalConsent.patient_id == patient_id,
+        HospitalConsent.hospital_id == hospital_id,
+        HospitalConsent.revoked_at.is_(None),
+        HospitalConsent.expires_at > now,
+        HospitalConsent.anchor_status == "confirmed",
+    ).order_by(HospitalConsent.signed_at.desc()).first()
+
+
+def _lookup_hmac(identifier_type: str, value: str) -> str:
+    key = os.getenv("MEDICE_PII_HMAC_KEY", "").encode("utf-8")
+    if len(key) < 32:
+        raise HTTPException(503, "Secure health-ID lookup is not configured.")
+    normalized = "".join(value.split()).upper()
+    material = f"medice-health-id-v1:{identifier_type}:{normalized}".encode("utf-8")
+    return hmac.new(key, material, hashlib.sha256).hexdigest()
+
+
 # ────── HOSPITAL REGISTRATION & MANAGEMENT ──────────────────────────────────
 
 @router.post("/register", response_model=dict)
-def register_hospital(
-    name: str,
-    country: str,
-    contact_email: str,
-    contact_phone: Optional[str] = None,
-    alert_webhook_url: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    """
-    Register a new hospital in the Thronos network.
-    Hospital receives a unique API key for authentication.
-    """
-    # Check if hospital already registered
-    existing = db.query(Hospital).filter(Hospital.contact_email == contact_email).first()
-    if existing:
-        raise HTTPException(400, "Hospital with this email already registered")
-
-    # Generate unique API key
-    api_key = secrets.token_urlsafe(32)
-
-    hospital = Hospital(
-        name=name,
-        country=country,
-        contact_email=contact_email,
-        contact_phone=contact_phone,
-        api_key=api_key,
-        alert_webhook_url=alert_webhook_url,
-    )
-    db.add(hospital)
-    db.commit()
-
-    return {
-        "id": hospital.id,
-        "api_key": api_key,
-        "message": "Hospital registered. Use this API key in X-Hospital-Key header for all requests.",
-    }
+def register_hospital():
+    raise HTTPException(403, "Hospital onboarding is managed by ThronosLabs after identity and security review.")
 
 
 @router.get("/{hospital_id}/dashboard", response_model=dict)
@@ -90,21 +82,27 @@ def hospital_dashboard(
     db: Session = Depends(get_db),
 ):
     """Get hospital dashboard with summary of active patients."""
+    if hospital_id != hospital.id:
+        raise HTTPException(404, "Hospital not found.")
     accesses = db.query(HospitalAccess).filter(
         HospitalAccess.hospital_id == hospital.id,
         HospitalAccess.is_active == True,
     ).all()
+    # A stale access row never counts as active once consent expires, is revoked,
+    # or loses its chain-confirmed state.
+    accesses = [row for row in accesses if _active_consent(row.patient_id, hospital.id, db)]
 
     total_patients = len(accesses)
+    patient_ids = [a.patient_id for a in accesses]
     recent_readings = db.query(TempReading).filter(
-        TempReading.patient_id.in_([a.patient_id for a in accesses]),
+        TempReading.patient_id.in_(patient_ids),
         TempReading.timestamp >= datetime.utcnow() - timedelta(hours=24),
-    ).count()
+    ).count() if patient_ids else 0
 
     active_fevers = db.query(FeverEvent).filter(
-        FeverEvent.patient_id.in_([a.patient_id for a in accesses]),
+        FeverEvent.patient_id.in_(patient_ids),
         FeverEvent.end_time == None,
-    ).count()
+    ).count() if patient_ids else 0
 
     return {
         "hospital_id": hospital.id,
@@ -120,18 +118,25 @@ def hospital_dashboard(
 @router.post("/patients/{patient_id}/access")
 def grant_access(
     patient_id:            int,
-    guardian_confirmation: bool,
-    emr_push_url:          Optional[str] = None,
+    payload: ConsentAccessInput,
     hospital: Hospital = Depends(_verify_hospital_key),
     db: Session = Depends(get_db),
 ):
-    """Grant hospital access to a patient (requires guardian confirmation)."""
-    if not guardian_confirmation:
-        raise HTTPException(400, "Guardian must confirm access")
-
+    """Activate access only when a matching, unrevoked consent is chain-confirmed."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(404, "Patient not found")
+
+    consent = db.query(HospitalConsent).filter(
+        HospitalConsent.consent_id == payload.consent_id,
+        HospitalConsent.patient_id == patient.id,
+        HospitalConsent.hospital_id == hospital.id,
+        HospitalConsent.revoked_at.is_(None),
+        HospitalConsent.expires_at > datetime.utcnow(),
+        HospitalConsent.anchor_status == "confirmed",
+    ).first()
+    if not consent:
+        raise HTTPException(403, "No matching confirmed patient consent is available.")
 
     # Check if access already exists
     row = db.query(HospitalAccess).filter(
@@ -142,12 +147,12 @@ def grant_access(
     if row:
         row.is_active = True
         row.revoked_at = None
-        row.emr_push_url = emr_push_url
+        row.emr_push_url = None
     else:
         db.add(HospitalAccess(
             patient_id = patient_id,
             hospital_id = hospital.id,
-            emr_push_url = emr_push_url,
+            emr_push_url = None,
         ))
 
     db.commit()
@@ -179,10 +184,9 @@ def revoke_access(
     return {"status": "access_revoked", "patient_id": patient_id}
 
 
-@router.get("/patients/lookup")
+@router.post("/patients/lookup")
 def lookup_by_health_id(
-    health_id_type: str,
-    health_id: str,
+    payload: PatientLookupInput,
     hospital: Hospital = Depends(_verify_hospital_key),
     db: Session = Depends(get_db),
 ):
@@ -193,50 +197,81 @@ def lookup_by_health_id(
     Supported types: amka (GR), kvnr (DE), svnr (AT), snils (RU),
                      nhs (UK), nir (FR), bsn (NL), phn (CA), ssn (US)
     """
+    health_id_type = payload.health_id_type
     if health_id_type not in HEALTH_ID_TYPES:
         raise HTTPException(400, f"Unknown health_id_type. Supported: {list(HEALTH_ID_TYPES.keys())}")
 
     # Validate the format first
-    is_valid, msg = validate_health_id(health_id_type, health_id)
+    is_valid, msg = validate_health_id(health_id_type, payload.health_id)
     if not is_valid:
         raise HTTPException(400, f"Invalid {health_id_type}: {msg}")
 
-    patient = db.query(Patient).filter(
-        Patient.national_health_id_type == health_id_type,
-        Patient.national_health_id      == health_id,
+    identifier_hash = _lookup_hmac(health_id_type, payload.health_id)
+    identifier = db.query(PatientHealthIdentifier).filter(
+        PatientHealthIdentifier.identifier_type == health_id_type,
+        PatientHealthIdentifier.identifier_hmac == identifier_hash,
     ).first()
 
+    if not identifier:
+        raise HTTPException(404, "No patient found with this health ID")
+    patient = db.query(Patient).filter(Patient.id == identifier.patient_id).first()
     if not patient:
         raise HTTPException(404, "No patient found with this health ID")
 
-    if not _has_access(patient.id, hospital.id, db):
-        raise HTTPException(403, "Hospital does not have access to this patient. "
-                                 "Guardian must grant access first via POST /hospital/patients/{id}/access")
+    consent = _active_consent(patient.id, hospital.id, db)
+    if not consent or not _has_access(patient.id, hospital.id, db):
+        raise HTTPException(403, "Hospital does not have chain-confirmed access to this patient.")
+    try:
+        scopes = set(json.loads(consent.scopes_json))
+    except Exception:
+        scopes = set()
 
-    last_reading = (
-        db.query(TempReading)
-        .filter(TempReading.patient_id == patient.id)
-        .order_by(TempReading.timestamp.desc())
-        .first()
-    )
-    total_fever_events = db.query(FeverEvent).filter(FeverEvent.patient_id == patient.id).count()
-
-    return {
-        "patient_id":          patient.id,
-        "name":                patient.name,
-        "birth_date":          patient.birth_date.isoformat() if patient.birth_date else None,
-        "national_health_id":  patient.national_health_id,
-        "health_id_type":      patient.national_health_id_type,
-        "health_id_label":     HEALTH_ID_TYPES[health_id_type]["label"],
-        "country":             patient.country,
-        "total_fever_events":  total_fever_events,
-        "last_reading": {
-            "temperature": last_reading.temperature,
-            "spo2":        last_reading.spo2,
-            "bpm":         last_reading.bpm,
-            "timestamp":   last_reading.timestamp.isoformat(),
-        } if last_reading else None,
+    result = {
+        "patient_id": patient.id,
+        "name": patient.name,
+        "birth_date": patient.birth_date.isoformat() if patient.birth_date else None,
+        "health_id_type": patient.national_health_id_type,
+        "health_id_label": HEALTH_ID_TYPES[health_id_type]["label"],
+        "country": patient.country,
+        "consent_id": consent.consent_id,
+        "consent_expires_at": consent.expires_at.isoformat(),
+        "allowed_scopes": sorted(scopes),
     }
+
+    if "vitals" in scopes or "care_summary" in scopes:
+        last_reading = (
+            db.query(TempReading)
+            .filter(TempReading.patient_id == patient.id)
+            .order_by(TempReading.timestamp.desc())
+            .first()
+        )
+        result["last_reading"] = {
+            "temperature": last_reading.temperature,
+            "spo2": last_reading.spo2,
+            "bpm": last_reading.bpm,
+            "timestamp": last_reading.timestamp.isoformat(),
+        } if last_reading else None
+
+    if "fever_history" in scopes or "care_summary" in scopes:
+        result["fever_history"] = [
+            {"start_time": event.start_time.isoformat() if event.start_time else None,
+             "end_time": event.end_time.isoformat() if event.end_time else None,
+             "peak_temp": event.peak_temp}
+            for event in db.query(FeverEvent).filter(FeverEvent.patient_id == patient.id)
+                .order_by(FeverEvent.start_time.desc()).limit(100).all()
+        ]
+
+    if "preferences" in scopes:
+        preferences = db.query(PatientPreferences).filter(PatientPreferences.patient_id == patient.id).first()
+        result["preferences"] = {
+            "language": preferences.language,
+            "preferred_environment": preferences.preferred_environment,
+            "mobility_assistance": preferences.mobility_assistance,
+            "interpreter_required": preferences.interpreter_required,
+            "interpreter_language": preferences.interpreter_language,
+        } if preferences else None
+
+    return result
 
 
 @router.post("/patients/{patient_id}/push-to-emr")
@@ -245,79 +280,7 @@ async def push_to_emr(
     hospital: Hospital = Depends(_verify_hospital_key),
     db: Session = Depends(get_db),
 ):
-    """
-    Push the patient's latest vitals and fever summary to the hospital's EMR endpoint.
-    The hospital must have set emr_push_url when calling grant_access.
-    Supports any hospital system worldwide (Greek AMKA registries, German ePA, UK NHS Spine, etc.)
-    """
-    if not _has_access(patient_id, hospital.id, db):
-        raise HTTPException(403, "No access to this patient")
-
-    row = db.query(HospitalAccess).filter(
-        HospitalAccess.patient_id == patient_id,
-        HospitalAccess.hospital_id == hospital.id,
-        HospitalAccess.is_active == True,
-    ).first()
-
-    if not row or not row.emr_push_url:
-        raise HTTPException(400, "No EMR push URL configured for this hospital. "
-                                 "Set emr_push_url when calling grant_access.")
-
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
-    if not patient:
-        raise HTTPException(404, "Patient not found")
-
-    last_reading = (
-        db.query(TempReading)
-        .filter(TempReading.patient_id == patient.id)
-        .order_by(TempReading.timestamp.desc())
-        .first()
-    )
-    recent_fevers = (
-        db.query(FeverEvent)
-        .filter(FeverEvent.patient_id == patient.id)
-        .order_by(FeverEvent.start_time.desc())
-        .limit(5)
-        .all()
-    )
-
-    payload = {
-        "source":             "ThronomedICE",
-        "patient_id":         patient.id,
-        "national_health_id": patient.national_health_id,
-        "health_id_type":     patient.national_health_id_type,
-        "name":               patient.name,
-        "birth_date":         patient.birth_date.isoformat() if patient.birth_date else None,
-        "country":            patient.country,
-        "pushed_at":          datetime.utcnow().isoformat(),
-        "latest_vitals": {
-            "temperature": last_reading.temperature,
-            "spo2":        last_reading.spo2,
-            "bpm":         last_reading.bpm,
-            "systolic":    last_reading.systolic,
-            "diastolic":   last_reading.diastolic,
-            "timestamp":   last_reading.timestamp.isoformat(),
-        } if last_reading else None,
-        "recent_fever_events": [
-            {
-                "start_time":   e.start_time.isoformat(),
-                "end_time":     e.end_time.isoformat() if e.end_time else None,
-                "peak_temp":    e.peak_temp,
-                "min_spo2":     e.min_spo2,
-                "avg_bpm":      e.avg_bpm,
-                "blockchain_tx": e.blockchain_tx,
-            }
-            for e in recent_fevers
-        ],
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(row.emr_push_url, json=payload)
-            resp.raise_for_status()
-        return {"status": "pushed", "hospital_id": hospital.id, "emr_status": resp.status_code}
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"EMR push failed: {e}")
+    raise HTTPException(501, "Direct EMR push is not enabled. Use a reviewed, allow-listed integration endpoint.")
 
 
 @router.get("/health-id-types")

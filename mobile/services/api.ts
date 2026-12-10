@@ -2,9 +2,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import axios from "axios";
 
 export async function registerFCMToken(token: string): Promise<void> {
-  const apiUrl   = (await AsyncStorage.getItem("medice_api_url")) ?? "https://medice.thronos.io";
+  const apiUrl   = "https://thronos-medice.up.railway.app";
+  const accessToken = await AsyncStorage.getItem("medice_access_token");
   const patientRaw = await AsyncStorage.getItem("medice_patient");
-  if (!patientRaw) return;
+  if (!patientRaw || !accessToken) return;
   const patient = JSON.parse(patientRaw);
-  await axios.post(`${apiUrl}/patients/${patient.id}/fcm-token`, { token });
+  await axios.post(`${apiUrl}/patients/${patient.id}/fcm-token`, { token }, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
 }

@@ -7,7 +7,7 @@ Allows pharmacies and B2B distributors to:
   - View sales stats (activations, commissions earned)
 
 Customers use:
-  - POST /activate  (no auth) to redeem their device code and start free trial
+  - POST /activate  (guardian auth) to redeem a code for one adult patient profile
 """
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
@@ -16,9 +16,10 @@ import secrets
 import string
 
 from models import (
-    Guardian, Patient, Reseller, DeviceActivationCode,
+    Guardian, Patient, PatientBilling, Reseller, DeviceActivationCode,
     ResellerCreate, ActivateDeviceRequest, GenerateCodesRequest,
 )
+from auth import get_current_guardian
 
 router = APIRouter(prefix="/reseller", tags=["reseller"])
 
@@ -126,6 +127,10 @@ def generate_codes(
         raise HTTPException(403, "Can only generate codes for your own reseller account")
     if body.quantity < 1 or body.quantity > 10_000:
         raise HTTPException(400, "Quantity must be between 1 and 10,000")
+    if body.free_months is None or body.free_months < 1 or body.free_months > 24:
+        raise HTTPException(400, "Free months must be between 1 and 24.")
+    if body.device_tier not in {"basic", "bp"}:
+        raise HTTPException(400, "Device tier must be basic or bp")
 
     batch_id = body.batch_id or f"BATCH-{datetime.utcnow().strftime('%Y%m%d')}-{secrets.token_hex(4).upper()}"
     generated = []
@@ -176,7 +181,7 @@ def reseller_stats(
     pending   = total - len(activated)
 
     # Monthly subscription revenue per tier (EUR)
-    tier_price = {"basic": 10.0, "premium": 15.0, "family": 25.0}
+    tier_price = {"basic": 10.0, "bp": 15.0}
 
     # Estimate: active subscriptions after trial * avg tier price * commission_pct
     active_subs = len(activated)  # simplification: 1 activation = 1 active sub
@@ -213,11 +218,10 @@ def reseller_stats(
 def activate_device(
     body: ActivateDeviceRequest,
     db: Session = Depends(get_db),
+    guardian: Guardian = Depends(get_current_guardian),
 ):
     """
-    Called by the guardian app when they scan the QR / enter the code from the box.
-    Grants free trial months and links the device to the guardian's account.
-    No authentication required — code itself is the proof of purchase.
+    Redeem a device code for one adult patient profile owned by the signed-in guardian.
     """
     code_record = db.query(DeviceActivationCode).filter(
         DeviceActivationCode.code == body.code.upper().strip()
@@ -230,27 +234,53 @@ def activate_device(
     if not code_record.reseller.is_active:
         raise HTTPException(403, "This code is from an inactive reseller. Contact support.")
 
-    guardian = db.query(Guardian).filter(Guardian.id == body.guardian_id).first()
-    if not guardian:
-        raise HTTPException(404, "Guardian account not found.")
+    if body.guardian_id != guardian.id:
+        raise HTTPException(403, "You can only activate a code on your own account.")
 
-    # Calculate free trial period
-    now         = datetime.utcnow()
-    trial_end   = now + timedelta(days=30 * code_record.free_months)
+    patient = db.query(Patient).filter(
+        Patient.id == body.patient_id,
+        Patient.guardian_id == guardian.id,
+    ).first()
+    if not patient or not patient.birth_date:
+        raise HTTPException(404, "Choose a valid patient profile first.")
+    birth_date = patient.birth_date.date() if isinstance(patient.birth_date, datetime) else patient.birth_date
+    now_date = datetime.utcnow().date()
+    age = now_date.year - birth_date.year - ((now_date.month, now_date.day) < (birth_date.month, birth_date.day))
+    if age < 18:
+        raise HTTPException(400, "Activation trials apply to adult profiles. Child profiles remain free.")
 
-    # Update guardian subscription
-    guardian.subscription_tier   = code_record.device_tier
-    guardian.subscription_status = "trial"
-    guardian.trial_ends_at       = trial_end
+    billing = db.query(PatientBilling).filter(PatientBilling.patient_id == patient.id).first()
+    if billing and billing.status == "active":
+        raise HTTPException(409, "This adult profile already has an active paid subscription.")
 
-    # Mark code as used
-    code_record.is_used     = True
-    code_record.used_at     = now
-    code_record.guardian_id = body.guardian_id
+    # Claim the one-time code atomically so concurrent requests cannot redeem it twice.
+    claimed = db.query(DeviceActivationCode).filter(
+        DeviceActivationCode.id == code_record.id,
+        DeviceActivationCode.is_used == False,
+    ).update({
+        DeviceActivationCode.is_used: True,
+        DeviceActivationCode.used_at: datetime.utcnow(),
+        DeviceActivationCode.guardian_id: guardian.id,
+    }, synchronize_session=False)
+    if claimed != 1:
+        raise HTTPException(409, "This code has already been activated.")
+    db.flush()
+    code_record.is_used = True
+    code_record.used_at = datetime.utcnow()
+    code_record.guardian_id = guardian.id
 
-    # Apply to all existing patients of this guardian
-    for patient in guardian.patients:
-        patient.free_until = trial_end
+    now = datetime.utcnow()
+    trial_end = now + timedelta(days=30 * code_record.free_months)
+    plan = "bp" if code_record.device_tier == "bp" else "basic"
+    if not billing:
+        billing = PatientBilling(patient_id=patient.id)
+        db.add(billing)
+    billing.plan = plan
+    billing.monthly_amount_cents = 1500 if plan == "bp" else 1000
+    billing.status = "trial"
+    billing.current_period_end = trial_end
+    patient.subscription = plan
+    patient.free_until = trial_end
 
     db.commit()
 
@@ -259,9 +289,10 @@ def activate_device(
         "status":        "activated",
         "trial_months":  code_record.free_months,
         "trial_ends_at": trial_end.isoformat(),
-        "tier":          code_record.device_tier,
+        "tier":          plan,
+        "patient_id":    patient.id,
         "reseller_name": reseller.name,
-        "message":       f"Συγχαρητήρια! Έχετε {code_record.free_months} μήνες δωρεάν ({code_record.device_tier} plan). Η δωρεάν περίοδος λήγει {trial_end.strftime('%d/%m/%Y')}.",
+        "message":       f"Συγχαρητήρια! Η συσκευή ενεργοποίησε {code_record.free_months} μήνες δωρεάν ({plan} plan) μέχρι {trial_end.strftime('%d/%m/%Y')}.",
     }
 
 

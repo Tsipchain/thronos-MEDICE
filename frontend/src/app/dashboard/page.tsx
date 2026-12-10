@@ -3,7 +3,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import Link from 'next/link';
-import { getVitals, getFeverHistory, getPatientPlan, getPatientDevices } from '@/lib/api';
+import { clearSession, createCheckoutSession, getMyPatients, getVitals, getFeverHistory, getPatientPlan, getPatientDevices, setActivePatient } from '@/lib/api';
 import VitalCard from '@/components/VitalCard';
 import FeverHistoryTable from '@/components/FeverHistoryTable';
 
@@ -41,21 +41,25 @@ function DashboardContent() {
   const [guardian, setGuardian] = useState<any>(null);
   const [ready,    setReady]    = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
 
   useEffect(() => {
     const p = localStorage.getItem('medice_patient');
     const g = localStorage.getItem('medice_guardian');
-    if (!p) { router.replace('/login'); return; }
+    if (!p || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
     setPatient(JSON.parse(p));
     if (g) setGuardian(JSON.parse(g));
     setReady(true);
 
     // Show success message if returning from Stripe
-    if (params.get('success')) {
-      setSuccessMsg('✅ Συνδρομή ενεργοποιήθηκε!');
+    if (params.get('success') || params.get('billing') === 'success') {
+      setSuccessMsg('Η πληρωμή ολοκληρώθηκε. Η πρόσβαση ενεργοποιείται όταν η συνδρομή επιβεβαιωθεί από Stripe.');
       setTimeout(() => setSuccessMsg(''), 5000);
     }
   }, [router, params]);
+
+  const { data: patients } = useSWR(ready ? 'guardian-patients' : null, getMyPatients);
 
   const { data: vitals, error: vErr, isLoading, mutate } = useSWR(
     ready ? ['v', patient?.id] : null,
@@ -77,6 +81,30 @@ function DashboardContent() {
     () => getPatientDevices(patient.id),
     { refreshInterval: 30_000 },
   );
+
+  const switchPatient = async (patientId: number) => {
+    if (!guardian?.id) return;
+    try {
+      await setActivePatient(guardian.id, patientId);
+      const selected = patients?.find((row: any) => row.id === patientId);
+      if (selected) localStorage.setItem('medice_patient', JSON.stringify(selected));
+      window.location.reload();
+    } catch (reason: any) {
+      setCheckoutError(reason?.message || 'Δεν άλλαξε το προφίλ ασθενή.');
+    }
+  };
+
+  const startCheckout = async () => {
+    if (!patient?.id) return;
+    setCheckoutBusy(true);
+    setCheckoutError('');
+    try {
+      const session = await createCheckoutSession(patient.id, patient.subscription === 'bp' ? 'bp' : 'basic');
+      window.location.assign(session.checkout_url);
+    } catch (reason: any) {
+      setCheckoutError(reason?.message || 'Η πληρωμή δεν είναι διαθέσιμη αυτή τη στιγμή.');
+    } finally { setCheckoutBusy(false); }
+  };
 
   if (!ready) return null;
 
@@ -109,20 +137,36 @@ function DashboardContent() {
           <span className="text-slate-200 font-medium">Dashboard</span>
           <Link href="/simulate" className="text-slate-400 hover:text-white transition">Προσομοίωση</Link>
           <Link href="/connect" className="text-slate-400 hover:text-white transition">Συσκευή</Link>
+          <Link href="/preferences" className="text-slate-400 hover:text-white transition">Προτιμήσεις</Link>
+          <Link href="/consent" className="text-slate-400 hover:text-white transition">Συγκατάθεση</Link>
           {guardian && (
             <span className="text-slate-400 text-xs hidden sm:block">👤 {guardian.name}</span>
           )}
         </div>
-        <button onClick={() => { localStorage.clear(); router.replace('/login'); }}
+        <div className="flex items-center gap-3">
+          {patients && patients.length > 1 && <select aria-label="Επιλογή ασθενή" value={patient?.id ?? ''} onChange={e => switchPatient(Number(e.target.value))} className="max-w-40 rounded-lg border border-slate-600 bg-slate-700 px-2 py-1 text-xs text-white">
+            {patients.map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </select>}
+          <Link href="/patients/new" className="rounded-lg border border-slate-600 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700">+ Ασθενής</Link>
+        <button onClick={() => { clearSession(); router.replace('/login'); }}
           className="text-slate-400 hover:text-white text-sm transition">Αποσύνδεση</button>
+        </div>
       </nav>
 
       <div className="max-w-5xl mx-auto px-4 py-8">
         {successMsg && (
-          <div className="bg-green-100 border border-green-300 text-green-800 rounded-xl p-3 mb-6 text-sm">
+          <div className="bg-cyan-50 border border-cyan-300 text-cyan-950 rounded-xl p-3 mb-6 text-sm">
             {successMsg}
           </div>
         )}
+
+        {params.get('billing') === 'cancelled' && <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Η πληρωμή ακυρώθηκε. Το προφίλ παραμένει ανενεργό μέχρι να ολοκληρωθεί συνδρομή.</div>}
+        {plan?.billing?.requires_payment && <div className="mb-6 rounded-2xl border border-cyan-300 bg-cyan-50 p-5">
+          <h2 className="font-bold text-cyan-950">Ενεργοποίηση συνδρομής ενηλίκου</h2>
+          <p className="mt-1 text-sm text-cyan-900">{plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα · {plan.billing.plan === 'bp' ? 'με μετρήσεις πίεσης' : 'βασικό πρόγραμμα'}. Οι μετρήσεις και οι συσκευές θα ενεργοποιηθούν μετά την επιβεβαίωση πληρωμής.</p>
+          {checkoutError && <p role="alert" className="mt-2 text-sm text-red-700">{checkoutError}</p>}
+          <button onClick={startCheckout} disabled={checkoutBusy} className="mt-3 rounded-lg bg-cyan-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{checkoutBusy ? 'Μετάβαση στην πληρωμή…' : 'Ενεργοποίηση πληρωμής'}</button>
+        </div>}
 
         <div className="flex items-center justify-between mb-6">
           <div>
@@ -161,7 +205,7 @@ function DashboardContent() {
           </div>
         )}
 
-        {vErr && (
+        {vErr && !plan?.billing?.requires_payment && (
           <div className="bg-orange-50 border border-orange-200 text-orange-700 rounded-xl p-4 mb-6 text-sm">
             ⚠️ Καμία μέτρηση ακόμη. Η συσκευή δεν έχει στείλει δεδομένα ακόμη.
           </div>
@@ -195,14 +239,6 @@ function DashboardContent() {
           </div>
           <div className="text-xs opacity-60 mt-1">mmHg (συστολική / διαστολική)</div>
         </div>
-
-        {plan?.national_health_id && (
-          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6 text-sm">
-            <span className="font-semibold text-blue-800">🏥 {plan.health_id_label}:</span>{' '}
-            <span className="text-blue-700 font-mono">{plan.national_health_id}</span>
-            <span className="text-blue-500 ml-2 text-xs">(για σύνδεση με νοσοκομείο)</span>
-          </div>
-        )}
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
           <h2 className="text-base font-semibold text-slate-700 mb-2">🔌 Συνδεδεμένες Συσκευές</h2>
