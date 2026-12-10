@@ -74,6 +74,10 @@ See [`docs/HOSPITAL_NODE_PARTICIPATION.md`](docs/HOSPITAL_NODE_PARTICIPATION.md)
 
 Before a real pilot, the system still needs verified hospital onboarding, verified patient/guardian identity and legally reviewed consent, a chain-finality observer, production audit/retention controls, tested push delivery, hospital-approved bed assignment integration, and the required privacy, security, clinical and regulatory review. Keep production hospital credentials and real patient information out of this branch until those controls are in place.
 
+## Tests
+
+Install the development dependencies with `pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The API tests use an isolated in-memory SQLite database and synthetic accounts only.
+
 ## Mobile builds
 
 See [`mobile/BUILD.md`](mobile/BUILD.md). EAS/Firebase configuration and real Android/iOS hardware are prerequisites for native builds and BLE verification.
