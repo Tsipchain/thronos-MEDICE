@@ -53,7 +53,9 @@ export default function AuthScreen() {
       const status = reason?.response?.status;
       setError(status === 404
         ? "Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη."
-        : reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
+        : status === 503
+          ? "Η υπηρεσία σύνδεσης δεν έχει ρυθμιστεί ακόμη. Δεν δημιουργήθηκε λογαριασμός· δοκίμασε ξανά αργότερα."
+          : reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
     } finally { setLoading(false); }
   };
 
