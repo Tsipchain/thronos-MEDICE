@@ -18,6 +18,7 @@ from hospital_auth import (
     create_hospital_access_token,
     get_current_hospital_staff,
     get_hospital_staff_for_password_change,
+    require_hospital_auth_configuration,
     require_hospital_admin,
 )
 from models import (
@@ -169,17 +170,19 @@ def _require_patient_access(db: Session, staff: HospitalStaff, patient_id: int, 
 
 @router.post("/staff/login")
 def staff_login(payload: StaffLoginInput, db: Session = Depends(get_db)):
+    require_hospital_auth_configuration()
     email = str(payload.email).strip().lower()
     staff = db.query(HospitalStaff).filter(HospitalStaff.email == email).first()
     password_ok = verify_password(payload.password, staff.password_hash if staff else DUMMY_PASSWORD_HASH)
     if not staff or not password_ok or not staff.is_active:
         raise HTTPException(401, "Email or password is incorrect.", headers={"WWW-Authenticate": "Bearer"})
     _hospital(db, staff)
+    access_token = create_hospital_access_token(staff.id)
     staff.last_login_at = datetime.utcnow()
     _audit(db, staff, None, "staff_login")
     db.commit()
     return {
-        "access_token": create_hospital_access_token(staff.id),
+        "access_token": access_token,
         "token_type": "bearer",
         "expires_in": 8 * 60 * 60,
         "staff": {"id": staff.id, "name": staff.name, "email": staff.email, "role": staff.role, "hospital_id": staff.hospital_id},
