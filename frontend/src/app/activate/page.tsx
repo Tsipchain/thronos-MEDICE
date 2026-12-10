@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { activateDeviceCode, checkActivationCode } from '@/lib/api';
 
 function ActivateContent() {
   const router = useRouter();
@@ -11,10 +12,7 @@ function ActivateContent() {
   const [success,   setSuccess]   = useState<any>(null);
   const [checking,  setChecking]  = useState(false);
   const [preview,   setPreview]   = useState<any>(null);
-
-  const apiBase = () =>
-    (typeof window !== 'undefined' && localStorage.getItem('medice_api_url')) ||
-    process.env.NEXT_PUBLIC_API_URL || '';
+  const [patientName, setPatientName] = useState('');
 
   // Live preview of code validity while user types
   useEffect(() => {
@@ -23,9 +21,7 @@ function ActivateContent() {
     const t = setTimeout(async () => {
       setChecking(true);
       try {
-        const res = await fetch(`${apiBase()}/reseller/code/${encodeURIComponent(trimmed)}`);
-        if (res.ok) setPreview(await res.json());
-        else setPreview(null);
+        setPreview(await checkActivationCode(trimmed));
       } catch { setPreview(null); }
       finally { setChecking(false); }
     }, 600);
@@ -34,29 +30,24 @@ function ActivateContent() {
 
   const handleActivate = async () => {
     const g = localStorage.getItem('medice_guardian');
-    if (!g) { router.replace('/login'); return; }
+    const p = localStorage.getItem('medice_patient');
+    if (!g || !p || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
     const guardian = JSON.parse(g);
+    const patient = JSON.parse(p);
+    setPatientName(patient.name || '');
 
     if (!code.trim()) { setError('Εισάγετε τον κωδικό ενεργοποίησης.'); return; }
     setLoading(true); setError('');
     try {
-      const res = await fetch(`${apiBase()}/reseller/activate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code.trim().toUpperCase(), guardian_id: guardian.id }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Σφάλμα ενεργοποίησης.');
+      const data = await activateDeviceCode(code.trim().toUpperCase(), guardian.id, patient.id);
       setSuccess(data);
-      // Update stored guardian tier
-      localStorage.setItem('medice_guardian', JSON.stringify({ ...guardian, tier: data.tier }));
     } catch (e: any) {
       setError(e.message);
     } finally { setLoading(false); }
   };
 
   const tierLabel: Record<string, string> = {
-    basic: '📱 Βασικό (€10/μήνα)', premium: '⭐ Premium (€15/μήνα)', family: '👨‍👩‍👧‍👦 Οικογένεια (€25/μήνα)',
+    basic: 'Βασικό · €10/μήνα', bp: 'Με πίεση · €15/μήνα',
   };
 
   if (success) return (
@@ -64,7 +55,8 @@ function ActivateContent() {
       <div className="max-w-md w-full bg-white rounded-2xl shadow-sm border border-green-200 p-8 text-center">
         <div className="text-6xl mb-4">✅</div>
         <h1 className="text-2xl font-bold text-green-700 mb-2">Ενεργοποίηση Επιτυχής!</h1>
-        <p className="text-slate-600 mb-4">{success.message}</p>
+        <p className="text-slate-600 mb-2">{success.message}</p>
+        <p className="text-xs text-slate-500 mb-4">Ενεργό προφίλ: {patientName}. Ο κωδικός αφορά μόνο αυτό το προφίλ· τα προφίλ ανηλίκων παραμένουν δωρεάν.</p>
         <div className="bg-green-50 rounded-xl p-4 mb-6 text-sm text-green-800 space-y-1">
           <div>📦 Αγοράστηκε από: <strong>{success.reseller_name}</strong></div>
           <div>🗓️ Δωρεάν έως: <strong>{new Date(success.trial_ends_at).toLocaleDateString('el-GR')}</strong></div>
@@ -84,7 +76,7 @@ function ActivateContent() {
         <div className="text-center mb-8">
           <div className="text-5xl mb-3">📦</div>
           <h1 className="text-2xl font-bold text-slate-800">Ενεργοποίηση Συσκευής</h1>
-          <p className="text-slate-400 mt-1 text-sm">Εισάγετε τον κωδικό από το κουτί της συσκευής σας</p>
+          <p className="text-slate-400 mt-1 text-sm">Εισάγετε τον κωδικό για το επιλεγμένο ενήλικο προφίλ</p>
         </div>
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
@@ -132,7 +124,7 @@ function ActivateContent() {
 
           <div className="text-center text-xs text-slate-400">
             Δεν έχετε λογαριασμό ακόμη;{' '}
-            <button onClick={() => router.push('/')} className="text-slate-600 underline">Εγγραφή πρώτα</button>
+      <button onClick={() => router.push('/register')} className="text-slate-600 underline">Εγγραφή πρώτα</button>
           </div>
         </div>
 

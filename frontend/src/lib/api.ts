@@ -1,116 +1,111 @@
-function base(): string {
-  const fallback = 'https://thronos-medice.up.railway.app';
-  if (typeof window !== 'undefined') {
-    const localUrl = localStorage.getItem('medice_api_url') || '';
-    return normalizeBaseUrl(localUrl) ||
-      normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL || '') ||
-      normalizeBaseUrl(fallback);
-  }
-  return normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL || '') || normalizeBaseUrl(fallback);
-}
+const FALLBACK_API_URL = 'https://thronos-medice.up.railway.app';
 
-function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
-}
-
-function normalizePath(path: string): string {
-  return '/' + path.replace(/^\/+/, '');
-}
-
-function apiUrl(path: string): string {
-  return normalizeBaseUrl(base()) + normalizePath(path);
+function apiBase(): string {
+  return (process.env.NEXT_PUBLIC_API_URL || FALLBACK_API_URL).trim().replace(/\/+$/, '');
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const payload = init?.body ? JSON.parse(String(init.body)) : undefined;
-  const safePayload = payload && typeof payload === 'object' ? { ...payload, password: payload.password ? '***' : undefined } : payload;
-  const res = await fetch(apiUrl(path), {
-    ...init,
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    let bodyText = '';
-    try {
-      bodyText = await res.text();
-      const j = JSON.parse(bodyText);
-      msg = j.detail || j.message || msg;
-    } catch {}
-    if (process.env.NODE_ENV !== 'production') {
-      console.error('API request failed', { status: res.status, body: bodyText, payload: safePayload, path });
-    }
-    throw new Error(msg);
+  const headers = new Headers(init?.headers || {});
+  headers.set('Accept', 'application/json');
+  if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+
+  // The API origin is build-configured. A token is never sent to a URL supplied by a user.
+  if (typeof window !== 'undefined') {
+    const token = localStorage.getItem('medice_access_token');
+    if (token) headers.set('Authorization', `Bearer ${token}`);
   }
-  return res.json();
+
+  const response = await fetch(`${apiBase()}/${path.replace(/^\/+/, '')}`, {
+    ...init,
+    headers,
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    let apiError: any = null;
+    try {
+      apiError = await response.json();
+      message = typeof apiError.detail === 'string'
+        ? apiError.detail
+        : apiError.detail?.message || apiError.message || message;
+    } catch { /* use the HTTP status */ }
+    if (response.status === 404 && ['/register', '/login'].includes(path.replace(/^\/+/, ''))) {
+      message = 'Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη.';
+    }
+    if (response.status === 503 && ['/register', '/login'].includes(path.replace(/^\/+/, ''))) {
+      message = 'Η υπηρεσία σύνδεσης δεν έχει ρυθμιστεί ακόμη. Δεν δημιουργήθηκε λογαριασμός· δοκίμασε ξανά αργότερα.';
+    }
+    const error = new Error(message) as Error & { status?: number; code?: string };
+    error.status = response.status;
+    error.code = apiError?.detail?.code;
+    throw error;
+  }
+  return response.json();
 }
 
-export const getVitals       = (id: number) => req<any>(`/patients/${id}/vitals`);
-export const getFeverHistory = (id: number) => req<any[]>(`/patients/${id}/fever-history`);
-export const getPatientPlan  = (id: number) => req<any>(`/patients/${id}/plan`);
-export const getPatientDevices = (id: number) => req<any[]>(`/patients/${id}/devices`);
-export const getSubscription = (id: number) => req<any>(`/guardian/${id}/subscription`);
+export const clearSession = () => {
+  if (typeof window === 'undefined') return;
+  for (const key of ['medice_access_token', 'medice_guardian', 'medice_patient']) localStorage.removeItem(key);
+};
 
-export const createGuardian = (name: string, email: string, password: string) =>
-  req<{ id: number }>('/guardians', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, email, password }),
-  });
+export const getVitals = (id: number) => req<any>(`/patients/${id}/vitals`);
+export const getFeverHistory = (id: number) => req<any[]>(`/patients/${id}/fever-history`);
+export const getPatientPlan = (id: number) => req<any>(`/patients/${id}/plan`);
+export const getPatientDevices = (id: number) => req<any[]>(`/patients/${id}/devices`);
+export const checkActivationCode = (code: string) => req<any>(`/reseller/code/${encodeURIComponent(code)}`);
+export const activateDeviceCode = (code: string, guardianId: number, patientId: number) => req<any>('/reseller/activate', {
+  method: 'POST', body: JSON.stringify({ code, guardian_id: guardianId, patient_id: patientId }),
+});
+
+export type PatientInput = {
+  name: string;
+  birth_date: string;
+  subscription: 'basic' | 'bp';
+  national_health_id?: string;
+  national_health_id_type?: string;
+  country?: string;
+};
+
+export type AuthResponse = {
+  guardian_id: number;
+  name: string;
+  email: string;
+  patients: any[];
+  patient_id: number;
+  access_token: string;
+  token_type: 'bearer';
+  expires_in: number;
+};
 
 export const registerGuardianAndPatient = (payload: {
   guardian: { name: string; email: string; password: string };
-  patient: {
-    name: string;
-    birth_date: string;
-    subscription: 'basic'|'bp'|'premium';
-    national_health_id?: string;
-    national_health_id_type?: string;
-    country?: string;
-  }
-}) => req<{ guardian_id: number; patient_id: number; status: string }>('/register', {
+  patient: PatientInput;
+}) => req<AuthResponse>('/register', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(payload),
 });
 
 export const login = (email: string, password: string) =>
-  req<{ guardian_id: number; name: string; email: string; patients: any[] }>('/login', {
+  req<AuthResponse>('/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
 
-export const createPatient = (data: {
-  name: string; birth_date?: string;
-  guardian_id: number; subscription: string; free_until?: string;
-  national_health_id?: string; national_health_id_type?: string; country?: string;
-}) =>
-  req<{ id: number }>('/patients', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+export const getMyPatients = () => req<any[]>('/guardians/me/patients');
+
+export const createPatient = (data: PatientInput) =>
+  req<any>('/patients', { method: 'POST', body: JSON.stringify(data) });
+
+export const setActivePatient = (guardianId: number, patientId: number) =>
+  req<any>(`/guardians/${guardianId}/active-patient`, {
+    method: 'PUT', body: JSON.stringify({ patient_id: patientId }),
   });
 
-export const createCheckoutSession = (guardian_id: number, tier: string, success_url: string, cancel_url: string) =>
-  req<{ checkout_url: string }>('/subscribe/checkout', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ guardian_id, tier, success_url, cancel_url }),
-  });
-
-export const simulate = (data: {
-  temperature: number; spo2?: number; bpm?: number;
-  systolic?: number; diastolic?: number;
-}) =>
-  req<any>('/simulate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
+export const createCheckoutSession = (patientId: number, plan: 'basic' | 'bp') =>
+  req<{ checkout_url: string; monthly_amount_eur: number; currency: string }>(
+    `/patients/${patientId}/billing/checkout`,
+    { method: 'POST', body: JSON.stringify({ plan }) },
+  );
 
 export const postReading = (data: {
   patient_id: string;
@@ -123,11 +118,39 @@ export const postReading = (data: {
   spo2_valid?: boolean;
   bpm_valid?: boolean;
   bp_valid?: boolean;
-}) => req<any>('/readings', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(data),
-});
+  timestamp?: string;
+}) => req<any>('/readings', { method: 'POST', body: JSON.stringify({ ...data, patient_id: Number(data.patient_id) }) });
+
+/**
+ * Local-only demo. It does not call the API, create a patient record, or store readings.
+ * These simple display bands are for checking the demo UI; they are not clinical advice.
+ */
+export const simulate = async (input: {
+  temperature: number;
+  spo2?: number;
+  bpm?: number;
+  systolic?: number;
+  diastolic?: number;
+}) => {
+  const { temperature, spo2, bpm, systolic, diastolic } = input;
+  const hasBp = systolic !== undefined && diastolic !== undefined;
+  const bpLevel = !hasBp
+    ? 'unknown'
+    : systolic! > 180 || diastolic! > 120 ? 'crisis'
+    : systolic! >= 140 || diastolic! >= 90 ? 'high_stage2'
+    : systolic! >= 130 || diastolic! >= 80 ? 'high_stage1'
+    : systolic! < 90 || diastolic! < 60 ? 'low'
+    : systolic! >= 120 ? 'elevated'
+    : 'normal';
+
+  return {
+    simulation_only: true,
+    fever_level: temperature >= 39 ? 'high_fever' : temperature >= 38 ? 'fever' : 'normal',
+    spo2_level: spo2 === undefined ? 'unknown' : spo2 < 90 ? 'critical' : spo2 < 94 ? 'low' : 'normal',
+    hr_level: bpm === undefined ? 'unknown' : bpm < 60 ? 'bradycardia' : bpm > 130 ? 'tachycardia' : 'normal',
+    bp_level: bpLevel,
+  };
+};
 
 export const registerDevice = (data: {
   patient_id: number;
@@ -135,10 +158,13 @@ export const registerDevice = (data: {
   device_type?: string;
   firmware_version?: string;
   connection_mode?: string;
+  manufacturer?: string;
+  model?: string;
+  ble_profile?: string;
+  service_uuids_json?: string;
+  temperature_unit?: string;
 }) => req<{ status: string; id: number; device_id: string }>('/devices/register', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(data),
+  method: 'POST', body: JSON.stringify(data),
 });
 
 export const postDeviceHeartbeat = (deviceId: string, data: {
@@ -147,10 +173,35 @@ export const postDeviceHeartbeat = (deviceId: string, data: {
   model?: string;
   ble_profile?: string;
   service_uuids_json?: string;
-  last_raw_payload?: string;
   temperature_unit?: string;
-}) => req<{ status: string; device_id: string; last_seen_at: string }>(`/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(data),
+}) => req<{ status: string; device_id: string; last_seen_at: string }>(
+  `/devices/${encodeURIComponent(deviceId)}/heartbeat`,
+  { method: 'POST', body: JSON.stringify(data) },
+);
+
+export const createHospitalConsent = (patientId: number, payload: {
+  hospital_id: number;
+  consenting_role: 'guardian' | 'patient';
+  signer_name: string;
+  confirmation: boolean;
+  scopes: string[];
+  validity_days: number;
+}) => req<any>(`/patients/${patientId}/hospital-consents`, {
+  method: 'POST', body: JSON.stringify(payload),
+});
+
+export const getPatientConsents = (patientId: number) => req<any[]>(`/patients/${patientId}/hospital-consents`);
+export const revokeHospitalConsent = (patientId: number, consentId: string) =>
+  req<any>(`/patients/${patientId}/hospital-consents/${encodeURIComponent(consentId)}`, { method: 'DELETE' });
+
+export const getHospitals = () => req<Array<{ id: number; name: string; country: string }>>('/hospitals');
+export const getPatientPreferences = (patientId: number) => req<any>(`/patients/${patientId}/preferences`);
+export const updatePatientPreferences = (patientId: number, preferences: {
+  language: string;
+  preferred_environment: 'no_preference' | 'quiet' | 'near_nursing_station';
+  mobility_assistance: boolean;
+  interpreter_required: boolean;
+  interpreter_language?: string | null;
+}) => req<any>(`/patients/${patientId}/preferences`, {
+  method: 'PUT', body: JSON.stringify(preferences),
 });

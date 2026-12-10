@@ -1,124 +1,80 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+
 import Link from 'next/link';
-import { login } from '@/lib/api';
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { clearSession, login, setActivePatient } from '@/lib/api';
 
 export default function LoginPage() {
-  const router  = useRouter();
-  const [apiUrl,    setApiUrl]    = useState('');
-  const [email,     setEmail]     = useState('');
-  const [password,  setPassword]  = useState('');
-  const [loading,   setLoading]   = useState(false);
-  const [error,     setError]     = useState('');
-  // When guardian has multiple patients, let them pick one
-  const [patients,  setPatients]  = useState<any[] | null>(null);
-  const [guardian,  setGuardian]  = useState<any>(null);
+  const router = useRouter();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [response, setResponse] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    const url = localStorage.getItem('medice_api_url');
-    if (url) setApiUrl(url);
-  }, []);
-
-  const doLogin = async () => {
-    if (!apiUrl || !email || !password) {
-      setError('Συμπληρώστε όλα τα πεδία.'); return;
-    }
-    localStorage.setItem('medice_api_url', apiUrl.trim());
-    setLoading(true); setError('');
+  const submit = async () => {
+    setError('');
+    setBusy(true);
     try {
-      const data = await login(email, password);
-      setGuardian(data);
-      localStorage.setItem('medice_guardian', JSON.stringify({
-        id: data.guardian_id, name: data.name, email: data.email,
-      }));
-      if (data.patients.length === 0) {
-        setError('Δεν βρέθηκαν ασθενείς σε αυτόν τον λογαριασμό.');
-      } else if (data.patients.length === 1) {
-        _selectPatient(data.patients[0]);
-      } else {
-        setPatients(data.patients);
-      }
-    } catch (e: any) {
-      setError(e.message || 'Λανθασμένα στοιχεία.');
-    } finally { setLoading(false); }
+      clearSession();
+      const data = await login(email.trim(), password);
+      localStorage.setItem('medice_access_token', data.access_token);
+      localStorage.setItem('medice_guardian', JSON.stringify({ id: data.guardian_id, name: data.name, email: data.email }));
+      setResponse(data);
+      if (data.patients.length === 1) await choosePatient(data, data.patients[0]);
+    } catch (reason: any) {
+      setError(reason?.message || 'Δεν ολοκληρώθηκε η σύνδεση.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const _selectPatient = (p: any) => {
-    localStorage.setItem('medice_patient', JSON.stringify({
-      id: p.id, name: p.name, subscription: p.subscription,
-      in_trial: p.in_trial, trial_days_left: p.trial_days_left,
-    }));
-    router.push('/dashboard');
+  const choosePatient = async (data: any, patient: any) => {
+    try {
+      await setActivePatient(data.guardian_id, patient.id);
+      localStorage.setItem('medice_patient', JSON.stringify(patient));
+      router.replace('/dashboard');
+    } catch (reason: any) {
+      setError(reason?.message || 'Δεν επιλέχθηκε το προφίλ ασθενή.');
+    }
   };
 
-  // Patient picker (multiple patients under one guardian)
-  if (patients) return (
-    <div className="min-h-screen flex items-center justify-center px-4">
-      <div className="w-full max-w-sm">
-        <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-slate-800">🏥 ThronomedICE</h1>
-          <p className="text-slate-500 mt-1">Επιλογή Ασθενή</p>
-          <p className="text-sm text-slate-400 mt-0.5">Καλώς ήρθατε, {guardian?.name}</p>
+  if (response?.patients?.length > 1) return (
+    <main className="min-h-screen bg-slate-50 px-4 py-12">
+      <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <p className="text-sm font-semibold uppercase tracking-widest text-cyan-800">ThronomedICE</p>
+        <h1 className="mt-2 text-2xl font-bold text-slate-950">Επίλεξε προφίλ</h1>
+        <p className="mt-1 text-sm text-slate-500">Καλώς ήρθες, {response.name}.</p>
+        <div className="mt-5 space-y-3">
+          {response.patients.map((patient: any) => <button key={patient.id} onClick={() => choosePatient(response, patient)} className="w-full rounded-xl border border-slate-200 p-4 text-left hover:border-cyan-700 hover:bg-cyan-50">
+            <span className="block font-semibold text-slate-900">{patient.name}</span>
+            <span className="mt-1 block text-sm text-slate-500">{patient.billing?.status === 'free_minor' ? 'Ανήλικος · δωρεάν' : patient.subscription === 'bp' ? '€15/μήνα · με πίεση' : '€10/μήνα · βασικό'}</span>
+          </button>)}
         </div>
-        <div className="space-y-3">
-          {patients.map(p => (
-            <button key={p.id} onClick={() => _selectPatient(p)}
-              className="w-full bg-white border border-slate-200 rounded-2xl p-4 text-left hover:border-slate-400 hover:shadow-sm transition">
-              <div className="font-semibold text-slate-800">{p.name}</div>
-              <div className="text-xs text-slate-500 mt-0.5 flex gap-3">
-                <span>{p.subscription === 'bp' ? '💓 Με Πίεση' : '🌡️ Βασική'}</span>
-                {p.in_trial && (
-                  <span className="text-green-600">🎁 Trial — {p.trial_days_left} μέρες</span>
-                )}
-              </div>
-            </button>
-          ))}
-        </div>
+        {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
       </div>
-    </div>
+    </main>
   );
 
   return (
-    <div className="min-h-screen flex items-center justify-center py-12 px-4">
-      <div className="w-full max-w-sm">
-        <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold text-slate-800">🏥 ThronomedICE</h1>
-          <p className="text-slate-400 mt-1">Σύνδεση</p>
+    <main className="min-h-screen bg-slate-50 px-4 py-12">
+      <div className="mx-auto max-w-md">
+        <Link href="/" className="text-sm font-semibold text-slate-500 hover:text-slate-900">← ThronomedICE</Link>
+        <div className="mb-6 mt-5">
+          <p className="text-sm font-semibold uppercase tracking-widest text-cyan-800">Ασφαλής σύνδεση</p>
+          <h1 className="mt-2 text-3xl font-bold text-slate-950">Καλώς ήρθες ξανά</h1>
         </div>
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-4">
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">API URL</label>
-            <input type="url" value={apiUrl} onChange={e => setApiUrl(e.target.value)}
-              placeholder="https://thronos-medice.up.railway.app"
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300" />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Email</label>
-            <input type="email" value={email} onChange={e => setEmail(e.target.value)}
-              placeholder="email@example.com"
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300" />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Κωδικός</label>
-            <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-              placeholder="••••••••"
-              onKeyDown={e => e.key === 'Enter' && doLogin()}
-              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-300" />
-          </div>
-          {error && <p className="text-red-500 text-sm">{error}</p>}
-          <button onClick={doLogin} disabled={loading}
-            className="w-full bg-slate-800 text-white py-3 rounded-xl font-semibold hover:bg-slate-700 disabled:opacity-50 transition">
-            {loading ? 'Σύνδεση...' : 'Σύνδεση'}
-          </button>
-          <p className="text-center text-sm text-slate-500">
-            Νέος χρήστης;{' '}
-            <Link href="/" className="text-blue-600 hover:text-blue-800 font-medium underline">
-              Εγγραφή
-            </Link>
-          </p>
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <label className="block text-sm font-medium text-slate-700">Email<input value={email} onChange={e => setEmail(e.target.value)} type="email" autoComplete="email" className={inputClass} /></label>
+          <label className="block text-sm font-medium text-slate-700">Κωδικός<input value={password} onChange={e => setPassword(e.target.value)} type="password" autoComplete="current-password" onKeyDown={e => e.key === 'Enter' && submit()} className={inputClass} /></label>
+          {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+          <button onClick={submit} disabled={busy || !email || !password} className="w-full rounded-xl bg-slate-900 px-4 py-3 font-semibold text-white hover:bg-slate-700 disabled:opacity-50">{busy ? 'Σύνδεση…' : 'Σύνδεση'}</button>
+          <p className="text-center text-sm text-slate-500">Νέος χρήστης; <Link href="/register" className="font-semibold text-cyan-800 underline">Δημιουργία λογαριασμού</Link></p>
         </div>
       </div>
-    </div>
+    </main>
   );
 }
+
+const inputClass = 'mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-cyan-700 focus:outline-none focus:ring-2 focus:ring-cyan-100';

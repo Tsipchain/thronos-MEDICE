@@ -1,128 +1,170 @@
 import { postDeviceHeartbeat, postReading, registerDevice } from './api';
 
-type BleDevice = { deviceId: string; name?: string; uuids?: string[]; profile?: string };
 const HTS = '00001809-0000-1000-8000-00805f9b34fb';
 const TEMP_MEAS = '00002a1c-0000-1000-8000-00805f9b34fb';
-const TEMP_INTER = '00002a1e-0000-1000-8000-00805f9b34fb';
 const BATT_SVC = '0000180f-0000-1000-8000-00805f9b34fb';
 const BATT_LVL = '00002a19-0000-1000-8000-00805f9b34fb';
+const THRONOMEDICE_SVC = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const THRONOMEDICE_TEMP = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 
-function hasBlePlugin() {
-  return typeof window !== 'undefined' && !!(window as any).Capacitor?.Plugins?.BluetoothLe;
-}
+export type BleDevice = { deviceId: string; name?: string; uuids?: string[]; profile?: string; note?: string };
 
-async function ble() {
-  if (!hasBlePlugin()) return null;
+function bluetoothPlugin(): any | null {
+  if (typeof window === 'undefined') return null;
   return (window as any).Capacitor?.Plugins?.BluetoothLe ?? null;
 }
 
-export async function scanDevices(profile: 'demo'|'standard_health_thermometer'|'generic_custom_ble' = 'demo') {
-  if (profile === 'demo' || !hasBlePlugin()) {
-    return [{ deviceId: 'THR-MEDICE-DEMO-001', name: 'Demo Thermometer', profile: 'demo', note: 'Use Android APK for real Bluetooth connection.' }];
-  }
-  const BluetoothLe = await ble();
-  if (!BluetoothLe) return [];
-  try {
-    await BluetoothLe.initialize();
-    const found: BleDevice[] = [];
-    await BluetoothLe.requestLEScan({ services: [] }, (r: any) => {
-      found.push({ deviceId: r.device.deviceId, name: r.device.name, uuids: r.uuids });
+function normalizeUuid(uuid: string) {
+  const clean = uuid.toLowerCase();
+  return clean.length === 4 ? `0000${clean}-0000-1000-8000-00805f9b34fb` : clean;
+}
+
+export async function scanDevices(): Promise<BleDevice[]> {
+  const plugin = bluetoothPlugin();
+  if (!plugin) throw new Error('Για Bluetooth απαιτείται η εγκατεστημένη εφαρμογή ThronomedICE για Android ή iOS. Το πρόγραμμα περιήγησης δεν υποστηρίζει αυτή τη σύνδεση.');
+  await plugin.initialize();
+  const found = new Map<string, BleDevice>();
+  await plugin.requestLEScan({ services: [] }, (result: any) => {
+    const device = result?.device;
+    if (!device?.deviceId) return;
+    found.set(device.deviceId, {
+      deviceId: device.deviceId,
+      name: device.name || result.name || 'Bluetooth device',
+      uuids: result.uuids || [],
     });
-    await new Promise(r => setTimeout(r, 4000));
-    await BluetoothLe.stopLEScan();
-    return found;
-  } catch (err: any) {
-    return [{ deviceId: 'THR-MEDICE-DEMO-001', name: 'Demo Thermometer', profile: 'demo', note: `Use Android APK for real Bluetooth connection. ${err?.message || ''}` }];
-  }
+  });
+  await new Promise(resolve => setTimeout(resolve, 6000));
+  await plugin.stopLEScan();
+  return [...found.values()];
 }
 
 export async function connectDevice(deviceId: string) {
-  if (!hasBlePlugin() || deviceId.includes('DEMO')) return { status: 'connected', deviceId, demo: true };
-  const BluetoothLe = await ble();
-  await BluetoothLe?.connect({ deviceId });
+  const plugin = bluetoothPlugin();
+  if (!plugin) throw new Error('Bluetooth is available in the installed Android/iOS application.');
+  await plugin.connect({ deviceId });
   return { status: 'connected', deviceId };
 }
 
-export async function discoverDeviceProfile(deviceId: string) {
-  if (!hasBlePlugin() || deviceId.includes('DEMO')) return { profile: 'demo', serviceUuids: [HTS, BATT_SVC] };
-  const BluetoothLe = await ble();
-  const services = await BluetoothLe?.discoverServices({ deviceId });
-  const uuids = (services?.services || []).map((s: any) => s.uuid?.toLowerCase());
-  return { profile: uuids.includes(HTS) ? 'standard_health_thermometer' : 'generic_custom_ble', serviceUuids: uuids };
+export async function disconnectDevice(deviceId: string) {
+  const plugin = bluetoothPlugin();
+  if (!plugin || !deviceId) return;
+  await plugin.disconnect({ deviceId }).catch(() => {});
 }
 
-export function parseHealthThermometerMeasurement(dataView: DataView) {
-  const toSigned = (v: number, bits: number) => (v & (1 << (bits - 1))) ? v - (1 << bits) : v;
-  const parseIeee11073Float32 = (view: DataView, offset: number) => {
-    const b0 = view.getUint8(offset);
-    const b1 = view.getUint8(offset + 1);
-    const b2 = view.getUint8(offset + 2);
-    const expRaw = view.getUint8(offset + 3);
-    const mantissaRaw = b0 | (b1 << 8) | (b2 << 16);
-    const mantissa = toSigned(mantissaRaw, 24);
-    const exponent = toSigned(expRaw, 8);
-    return mantissa * Math.pow(10, exponent);
-  };
+export async function discoverDeviceProfile(deviceId: string, deviceName = '') {
+  const plugin = bluetoothPlugin();
+  if (!plugin) throw new Error('Bluetooth is available in the installed Android/iOS application.');
+  const response = await plugin.discoverServices({ deviceId });
+  const services = response?.services || [];
+  const uuids: string[] = services.map((service: any) => normalizeUuid(service.uuid || ''));
+  let temperatureService: string | null = null;
+  let temperatureCharacteristic: string | null = null;
+  for (const service of services) {
+    const chars = service.characteristics || [];
+    const measurement = chars.find((characteristic: any) => {
+      const uuid = normalizeUuid(characteristic.uuid || '');
+      return uuid === TEMP_MEAS || uuid === THRONOMEDICE_TEMP;
+    });
+    if (measurement) {
+      temperatureService = normalizeUuid(service.uuid || '');
+      temperatureCharacteristic = normalizeUuid(measurement.uuid || '');
+    }
+  }
+  const isThronomedICE = uuids.includes(THRONOMEDICE_SVC) && temperatureCharacteristic === THRONOMEDICE_TEMP;
+  const isStandardThermometer = uuids.includes(HTS) && temperatureCharacteristic === TEMP_MEAS;
+  const profile = isThronomedICE ? 'thronomedice-json' : isStandardThermometer ? 'standard_health_thermometer' : 'unsupported_ble';
+  return { profile, serviceUuids: uuids, temperatureService, temperatureCharacteristic };
+}
 
+function signed(value: number, bits: number) {
+  return value & (1 << (bits - 1)) ? value - (1 << bits) : value;
+}
+
+function parseIeee11073(dataView: DataView) {
   const flags = dataView.getUint8(0);
-  const isFahrenheit = (flags & 0x01) !== 0;
-  const tempValue = parseIeee11073Float32(dataView, 1);
-  const temperature = isFahrenheit ? ((tempValue - 32) * 5) / 9 : tempValue;
-  return { temperature, unit: isFahrenheit ? 'F' : 'C' };
+  const fahrenheit = (flags & 1) !== 0;
+  const mantissa = signed(dataView.getUint8(1) | (dataView.getUint8(2) << 8) | (dataView.getUint8(3) << 16), 24);
+  const exponent = signed(dataView.getUint8(4), 8);
+  const raw = mantissa * Math.pow(10, exponent);
+  const temperature = fahrenheit ? (raw - 32) * 5 / 9 : raw;
+  if (!Number.isFinite(temperature) || temperature < 25 || temperature > 45) throw new Error('The thermometer returned an invalid temperature value.');
+  return temperature;
+}
+
+function base64Bytes(value: string) {
+  return Uint8Array.from(atob(value), character => character.charCodeAt(0));
 }
 
 export async function readBatteryLevel(deviceId: string) {
-  if (!hasBlePlugin() || deviceId.includes('DEMO')) return null;
-  const BluetoothLe = await ble();
-  const r = await BluetoothLe?.read({ deviceId, service: BATT_SVC, characteristic: BATT_LVL });
-  if (!r?.value) return null;
-  const bytes = Uint8Array.from(atob(r.value), c => c.charCodeAt(0));
-  return bytes[0] ?? null;
+  const plugin = bluetoothPlugin();
+  const result = await plugin?.read({ deviceId, service: BATT_SVC, characteristic: BATT_LVL });
+  if (!result?.value) return null;
+  return base64Bytes(result.value)[0] ?? null;
 }
 
-export async function sendBleReadingToBackend(patientId: number, deviceId: string, temperature: number, battery: number | null) {
+async function saveReading(patientId: number, deviceId: string, reading: any) {
   await postReading({
     patient_id: String(patientId),
     device_id: deviceId,
-    temperature,
-    spo2_valid: false,
-    bpm_valid: false,
-    bp_valid: false,
+    temperature: reading.temperature,
+    spo2: reading.spo2 > 0 ? reading.spo2 : undefined,
+    bpm: reading.bpm > 0 ? Math.round(reading.bpm) : undefined,
+    systolic: reading.systolic > 0 ? Math.round(reading.systolic) : undefined,
+    diastolic: reading.diastolic > 0 ? Math.round(reading.diastolic) : undefined,
+    spo2_valid: reading.spo2 > 0,
+    bpm_valid: reading.bpm > 0,
+    bp_valid: !!reading.bp_valid,
+    timestamp: new Date().toISOString(),
   });
-  if (battery !== null) {
-    await postDeviceHeartbeat(deviceId, { battery_level: battery }).catch(() => null);
-  }
+  const battery = await readBatteryLevel(deviceId).catch(() => null);
+  if (battery !== null) await postDeviceHeartbeat(deviceId, { battery_level: battery }).catch(() => null);
 }
 
-export async function subscribeTemperature(deviceId: string, patientId: number, onReading: (v: any) => void) {
-  if (!hasBlePlugin() || deviceId.includes('DEMO')) {
-    const t = 36.8 + Math.random() * 0.5;
-    await sendBleReadingToBackend(patientId, deviceId, t, null);
-    onReading({ temperature: t, source: 'demo' });
-    return () => {};
+export async function subscribeTemperature(
+  deviceId: string,
+  deviceName: string,
+  patientId: number,
+  onReading: (value: any) => void,
+  profile?: any,
+) {
+  const plugin = bluetoothPlugin();
+  if (!plugin) throw new Error('Install the ThronomedICE Android/iOS application to connect Bluetooth devices.');
+  const discovered = profile ? (typeof profile === 'string' ? { profile } : profile) : await discoverDeviceProfile(deviceId, deviceName);
+  if (!['thronomedice-json', 'standard_health_thermometer'].includes(discovered.profile)) {
+    throw new Error('Η συσκευή δεν εκθέτει ακόμη υποστηριζόμενο προφίλ μέτρησης. Δεν θα αποθηκευτούν δεδομένα μέχρι να προστεθεί ο πραγματικός αποκωδικοποιητής της.');
   }
-  const BluetoothLe = await ble();
-  await BluetoothLe?.startNotifications({ deviceId, service: HTS, characteristic: TEMP_MEAS }, async (r: any) => {
+  const isThronomedICE = discovered.profile === 'thronomedice-json';
+  const service = isThronomedICE ? THRONOMEDICE_SVC : (discovered.temperatureService || HTS);
+  const characteristic = isThronomedICE ? THRONOMEDICE_TEMP : (discovered.temperatureCharacteristic || TEMP_MEAS);
+
+  await plugin.startNotifications({ deviceId, service, characteristic }, async (result: any) => {
     try {
-      if (!r.value) return;
-      const bytes = Uint8Array.from(atob(r.value), c => c.charCodeAt(0));
-      const parsed = parseHealthThermometerMeasurement(new DataView(bytes.buffer));
-      const battery = await readBatteryLevel(deviceId);
-      await sendBleReadingToBackend(patientId, deviceId, parsed.temperature, battery);
-      onReading({ ...parsed, battery, source: 'ble' });
-    } catch (err: any) {
-      onReading({ source: 'ble', error: err?.message || 'Failed to parse BLE notification' });
+      if (!result?.value) return;
+      let reading: any;
+      if (isThronomedICE) {
+        const bytes = base64Bytes(result.value);
+        const json = JSON.parse(new TextDecoder().decode(bytes));
+        reading = {
+          temperature: Number(json.temperature), spo2: Number(json.spo2 || 0), bpm: Number(json.bpm || 0),
+          systolic: Number(json.systolic || 0), diastolic: Number(json.diastolic || 0), bp_valid: !!json.bp_valid,
+        };
+      } else {
+        const bytes = base64Bytes(result.value);
+        const parsed = parseIeee11073(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        reading = { temperature: parsed };
+      }
+      if (!Number.isFinite(reading.temperature) || reading.temperature < 25 || reading.temperature > 45) throw new Error('Invalid temperature measurement.');
+      await saveReading(patientId, deviceId, reading);
+      onReading({ ...reading, source: 'bluetooth' });
+    } catch (error: any) {
+      onReading({ source: 'bluetooth', error: error?.message || 'Could not read the device value.' });
     }
   });
   return async () => {
-    await BluetoothLe?.stopNotifications({ deviceId, service: HTS, characteristic: TEMP_MEAS });
+    await plugin.stopNotifications({ deviceId, service, characteristic }).catch(() => {});
   };
 }
 
 export async function provisionDevice(config: any) {
   return registerDevice(config);
-}
-
-export async function sendTestReading(patientId: number, deviceId: string) {
-  return postReading({ patient_id: String(patientId), device_id: deviceId, temperature: 37.2, spo2_valid: false, bpm_valid: false, bp_valid: false });
 }

@@ -1,569 +1,176 @@
 import React, { useContext, useState } from "react";
 import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet,
-  Alert, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Modal,
+  ActivityIndicator, Alert, KeyboardAvoidingView, Linking, Platform, ScrollView,
+  StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from "react-native";
-import axios from "axios";
 import { APIContext } from "../context/APIContext";
 import { BLEContext } from "../context/BLEContext";
 
-const HEALTH_ID_TYPES = {
-  "amka":  "ΑΜΚΑ (Ελλάδα)",
-  "kvnr":  "KVNR (Γερμανία)",
-  "svnr":  "SVNR (Αυστρία)",
-  "snils": "СНИЛС (Ρωσία)",
-  "nhs":   "NHS (UK)",
-  "nir":   "NIR (Γαλλία)",
-  "bsn":   "BSN (Ολλανδία)",
-  "phn":   "PHN (Καναδά)",
-  "ssn":   "SSN (ΗΠΑ)",
+const HEALTH_ID_TYPES: Record<string, string> = {
+  amka: "ΑΜΚΑ (Ελλάδα)", kvnr: "KVNR (Γερμανία)", svnr: "SVNR (Αυστρία)",
+  snils: "СНИЛС (Ρωσία)", nhs: "NHS (Ηνωμένο Βασίλειο)", nir: "NIR (Γαλλία)",
+  bsn: "BSN (Ολλανδία)", phn: "PHN (Καναδάς)", ssn: "SSN (ΗΠΑ)",
 };
 
-const HEALTH_ID_TYPES = {
-  "amka":  "ΑΜΚΑ (Ελλάδα)",
-  "kvnr":  "KVNR (Γερμανία)",
-  "svnr":  "SVNR (Αυστρία)",
-  "snils": "СНИЛС (Ρωσία)",
-  "nhs":   "NHS (UK)",
-  "nir":   "NIR (Γαλλία)",
-  "bsn":   "BSN (Ολλανδία)",
-  "phn":   "PHN (Καναδά)",
-  "ssn":   "SSN (ΗΠΑ)",
-};
+function under18(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const dob = new Date(`${value}T00:00:00`);
+  const now = new Date();
+  let age = now.getFullYear() - dob.getFullYear();
+  if (now.getMonth() < dob.getMonth() || (now.getMonth() === dob.getMonth() && now.getDate() < dob.getDate())) age--;
+  return age < 18;
+}
 
 export default function SettingsScreen() {
-  const {
-    apiUrl, setApiUrl,
-    guardian, patient, patients,
-    createGuardian, createPatient,
-    setActivePatient, updatePatient,
-    lastBpLevel,
-  } = useContext(APIContext);
-  const { connected, scanning, connect, disconnect, provision, deviceType, setDeviceType } = useContext(BLEContext);
+  const { guardian, patient, patients, createPatient, setActivePatient, validateHealthId, saveHealthId, createCheckoutSession, logout } = useContext(APIContext);
+  const { connected, scanning, bleState, connect, disconnect, provision, deviceType, setDeviceType, pendingReadings, lastSyncTime } = useContext(BLEContext);
+  const [newName, setNewName] = useState("");
+  const [newBirthDate, setNewBirthDate] = useState("");
+  const [newPlan, setNewPlan] = useState<"basic" | "bp">("basic");
+  const [adding, setAdding] = useState(false);
+  const [healthId, setHealthId] = useState("");
+  const [healthType, setHealthType] = useState("amka");
+  const [healthStatus, setHealthStatus] = useState("");
+  const [healthValid, setHealthValid] = useState(false);
+  const [ssid, setSsid] = useState("");
+  const [wifiPassword, setWifiPassword] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const [inputUrl, setInputUrl] = useState(apiUrl);
-  const [regGuardianName,  setRegGuardianName]  = useState("");
-  const [regGuardianEmail, setRegGuardianEmail] = useState("");
-  const [regPatientName,   setRegPatientName]   = useState("");
-  const [regPatientDob,    setRegPatientDob]    = useState("");
-  const [regSubscription,  setRegSubscription]  = useState<"basic" | "bp">("basic");
-  const [registering,      setRegistering]      = useState(false);
-
-  const [provSsid,    setProvSsid]    = useState("");
-  const [provPass,    setProvPass]    = useState("");
-  const [provisioning, setProvisioning] = useState(false);
-
-  // ─ Multi-child management
-  const [addingChild,    setAddingChild]    = useState(false);
-  const [newChildName,   setNewChildName]   = useState("");
-  const [newChildDob,    setNewChildDob]    = useState("");
-  const [newChildSub,    setNewChildSub]    = useState<"basic" | "bp">("basic");
-
-  // ─ Health ID management
-  const [healthIdModal,  setHealthIdModal]  = useState(false);
-  const [healthIdType,   setHealthIdType]   = useState<string>("amka");
-  const [healthIdValue,  setHealthIdValue]  = useState("");
-  const [healthIdValid,  setHealthIdValid]  = useState<boolean | null>(null);
-  const [healthIdMsg,    setHealthIdMsg]    = useState("");
-
-  // ── Handlers ────────────────────────────────────────────────────────────
-
-  const saveApiUrl = () => {
-    setApiUrl(inputUrl.trim());
-    Alert.alert("✅ Αποθηκεύτηκε", "Το API URL ενημερώθηκε.");
-  };
-
-  const register = async () => {
-    if (!regGuardianName || !regGuardianEmail || !regPatientName) {
-      Alert.alert("Σφάλμα", "Συμπληρώστε όλα τα υποχρεωτικά πεδία."); return;
-    }
-    setRegistering(true);
+  const addPatient = async () => {
+    if (!newName.trim() || !newBirthDate) { Alert.alert("Στοιχεία ασθενή", "Συμπλήρωσε όνομα και ημερομηνία γέννησης."); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newBirthDate)) { Alert.alert("Ημερομηνία", "Χρησιμοποίησε τη μορφή YYYY-MM-DD."); return; }
+    setAdding(true);
     try {
-      const gId = await createGuardian(regGuardianName.trim(), regGuardianEmail.trim());
-      const freeUntil = new Date();
-      freeUntil.setMonth(freeUntil.getMonth() + 5);
-      await createPatient({
-        name:         regPatientName.trim(),
-        birth_date:   regPatientDob || undefined,
-        guardian_id:  gId,
-        subscription: regSubscription,
-        free_until:   freeUntil.toISOString(),
-      });
-      Alert.alert("✅ Εγγραφή Επιτυχής", "Ο λογαριασμός και ο ασθενής αποθηκεύτηκαν.");
-    } catch (e: any) {
-      Alert.alert("Σφάλμα", e?.message ?? "Αποτυχία εγγραφής.");
-    } finally { setRegistering(false); }
+      await createPatient({ name: newName.trim(), birth_date: newBirthDate, subscription: under18(newBirthDate) ? "basic" : newPlan });
+      setNewName(""); setNewBirthDate(""); setNewPlan("basic");
+      Alert.alert("Έτοιμο", "Το προφίλ ασθενή προστέθηκε.");
+    } catch (reason: any) {
+      Alert.alert("Δεν προστέθηκε", reason?.response?.data?.detail?.message || reason?.response?.data?.detail || reason?.message || "Δοκίμασε ξανά.");
+    } finally { setAdding(false); }
   };
 
-  const sendProvision = async () => {
-    if (!provSsid) { Alert.alert("Σφάλμα", "Εισάγετε SSID."); return; }
-    if (!patient?.id) { Alert.alert("Σφάλμα", "Δεν έχει εγγραφεί ασθενής."); return; }
-    setProvisioning(true);
+  const switchPatient = async (id: number) => {
+    try { await disconnect(); await setActivePatient(guardian.id, id); }
+    catch (reason: any) { Alert.alert("Αλλαγή προφίλ", reason?.message || "Δεν άλλαξε το προφίλ."); }
+  };
+
+  const checkHealthId = async () => {
+    if (!patient?.id || !healthId.trim()) { setHealthStatus("Συμπλήρωσε πρώτα τον αριθμό."); setHealthValid(false); return; }
+    setBusy(true);
     try {
-      await provision(String(patient.id), provSsid.trim(), provPass);
-      Alert.alert("✅ Απεστάλη", "Ρυθμίσεις αποθηκεύτηκαν στη συσκευή.");
-    } catch (e: any) {
-      Alert.alert("Σφάλμα", e?.message ?? "Αποτυχία αποστολής.");
-    } finally { setProvisioning(false); }
+      const result = await validateHealthId(patient.id, healthType, healthId.trim());
+      setHealthValid(!!result.valid); setHealthStatus(result.message || (result.valid ? "Έγκυρος αριθμός." : "Μη έγκυρος αριθμός."));
+    } catch (reason: any) {
+      setHealthValid(false); setHealthStatus(reason?.response?.data?.detail || "Δεν είναι διαθέσιμος ο έλεγχος ΑΜΚΑ.");
+    } finally { setBusy(false); }
   };
 
-  const addChild = async () => {
-    if (!newChildName) { Alert.alert("Σφάλμα", "Εισάγετε όνομα παιδιού."); return; }
-    if (!guardian?.id) { Alert.alert("Σφάλμα", "Δεν έχει σαθεί κηδεμόνας."); return; }
-    setAddingChild(true);
+  const storeHealthId = async () => {
+    if (!healthValid || !patient?.id) return;
+    setBusy(true);
     try {
-      const freeUntil = new Date();
-      freeUntil.setMonth(freeUntil.getMonth() + 5);
-      await createPatient({
-        name: newChildName.trim(),
-        birth_date: newChildDob || undefined,
-        guardian_id: guardian.id,
-        subscription: newChildSub,
-        free_until: freeUntil.toISOString(),
-      });
-      setNewChildName("");
-      setNewChildDob("");
-      setNewChildSub("basic");
-      Alert.alert("✅ Επιτυχία", "Το παιδί προστέθηκε.");
-    } catch (e: any) {
-      Alert.alert("Σφάλμα", e?.message ?? "Αποτυχία προσθήκης παιδιού.");
-    } finally { setAddingChild(false); }
+      await saveHealthId(patient.id, healthType, healthId.trim());
+      setHealthId(""); setHealthStatus("Ο αριθμός αποθηκεύτηκε σε προστατευμένη μορφή."); setHealthValid(false);
+    } catch (reason: any) {
+      setHealthStatus(reason?.response?.data?.detail || "Δεν αποθηκεύτηκε ο αριθμός.");
+    } finally { setBusy(false); }
   };
 
-  const switchPatient = async (patientId: number) => {
-    if (guardian?.id) {
-      await setActivePatient(guardian.id, patientId);
-    }
-  };
-
-  const validateHealthId = async (type: string, value: string) => {
-    if (!value) {
-      setHealthIdMsg("Εισάγετε τον αριθμό");
-      setHealthIdValid(false);
-      return;
-    }
+  const pay = async () => {
+    setBusy(true);
     try {
-      const res = await axios.post(`${apiUrl}/patients/${patient.id}/health-id/validate`, {
-        health_id_type: type,
-        health_id: value,
-      });
-      if (res.data.valid) {
-        setHealthIdValid(true);
-        setHealthIdMsg(res.data.message);
-      } else {
-        setHealthIdValid(false);
-        setHealthIdMsg(res.data.message);
-      }
-    } catch (e: any) {
-      setHealthIdValid(false);
-      setHealthIdMsg("Σφάλμα επικοινωνίας");
-    }
+      const result = await createCheckoutSession(patient.id, patient.subscription === "bp" ? "bp" : "basic");
+      await Linking.openURL(result.checkout_url);
+    } catch (reason: any) {
+      Alert.alert("Πληρωμή", reason?.response?.data?.detail || "Η πληρωμή δεν είναι διαθέσιμη αυτή τη στιγμή.");
+    } finally { setBusy(false); }
   };
 
-  const saveHealthId = async () => {
-    if (!healthIdValid) {
-      Alert.alert("Σφάλμα", "Η αναγνώρηση δεν είναι έγκυρη");
-      return;
-    }
-    try {
-      await axios.post(`${apiUrl}/patients/${patient.id}/health-id`, {
-        health_id_type: healthIdType,
-        health_id: healthIdValue,
-      });
-      Alert.alert("✅ Αποθήκευση", "Η αναγνώρηση αποθηκεύτηκε.");
-      await updatePatient(patient.id, {
-        national_health_id_type: healthIdType,
-        national_health_id: healthIdValue,
-      });
-      setHealthIdModal(false);
-      setHealthIdValue("");
-      setHealthIdValid(null);
-    } catch (e: any) {
-      Alert.alert("Σφάλμα", e?.message ?? "Αποτυχία αποθήκευσης");
-    }
+  const sendWifi = async () => {
+    if (!ssid.trim()) { Alert.alert("Wi‑Fi", "Συμπλήρωσε το όνομα του δικτύου."); return; }
+    setBusy(true);
+    try { await provision(String(patient.id), ssid.trim(), wifiPassword); Alert.alert("Συσκευή", "Οι ρυθμίσεις στάλθηκαν στη συνδεδεμένη συσκευή."); }
+    catch (reason: any) { Alert.alert("Συσκευή", reason?.message || "Δεν στάλθηκαν οι ρυθμίσεις."); }
+    finally { setBusy(false); }
   };
 
-  // ── Render ─────────────────────────────────────────────────────────────────
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <ScrollView style={s.page} contentContainerStyle={{ paddingBottom: 36 }} keyboardShouldPersistTaps="handled">
+      <Section title="Λογαριασμός">
+        <Info label="Κηδεμόνας / κάτοχος" value={guardian?.name || "—"} />
+        <Info label="Email" value={guardian?.email || "—"} />
+        <Info label="Ενεργό προφίλ" value={patient?.name || "—"} />
+        {patients.map((row: any) => <TouchableOpacity key={row.id} onPress={() => switchPatient(row.id)} style={[s.profile, row.id === patient?.id && s.profileActive]}>
+          <Text style={s.strong}>{row.name}{row.id === patient?.id ? "  ✓" : ""}</Text>
+          <Text style={s.muted}>{row.billing?.status === "free_minor" ? "Ανήλικος · δωρεάν" : row.subscription === "bp" ? "Ενήλικος · €15/μήνα" : "Ενήλικος · €10/μήνα"}</Text>
+        </TouchableOpacity>)}
+        {patient?.billing?.requires_payment && <View style={s.warning}><Text style={s.warningText}>Η συνδρομή ενηλίκου χρειάζεται ενεργοποίηση για να σταλούν μετρήσεις.</Text><Btn title="Μετάβαση στην πληρωμή" onPress={pay} busy={busy} /></View>}
+        <Btn title="Αποσύνδεση" onPress={logout} secondary />
+      </Section>
 
-  return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScrollView style={s.container} contentContainerStyle={{ paddingBottom: 40 }}>
+      <Section title="Προσθήκη προφίλ ασθενή">
+        <Field label="Ονοματεπώνυμο"><TextInput value={newName} onChangeText={setNewName} style={s.input} /></Field>
+        <Field label="Ημερομηνία γέννησης (YYYY-MM-DD)"><TextInput value={newBirthDate} onChangeText={setNewBirthDate} placeholder="2015-06-15" style={s.input} autoCapitalize="none" /></Field>
+        {!!newBirthDate && (under18(newBirthDate) ? <Text style={s.free}>Ανήλικος · δωρεάν. Η συγκατάθεση για κοινοποίηση σε νοσοκομείο θα δίνεται από τον κηδεμόνα.</Text> : <View style={s.row}>
+          <Plan label="Βασικό · €10/μήνα" selected={newPlan === "basic"} onPress={() => setNewPlan("basic")} />
+          <Plan label="Με πίεση · €15/μήνα" selected={newPlan === "bp"} onPress={() => setNewPlan("bp")} />
+        </View>)}
+        <Btn title="Προσθήκη ασθενή" onPress={addPatient} busy={adding} />
+      </Section>
 
-        <Section title="🌐 Σύνδεση Διακομιστή">
-          <Field label="API URL">
-            <TextInput
-              style={s.input}
-              value={inputUrl}
-              onChangeText={setInputUrl}
-              autoCapitalize="none"
-              keyboardType="url"
-              placeholder="https://medice.thronos.io"
-            />
-          </Field>
-          <Btn label="Αποθήκευση" onPress={saveApiUrl} />
-        </Section>
+      <Section title="Σύνδεση Bluetooth">
+        <Text style={s.muted}>Η native εφαρμογή υποστηρίζει Android και iOS. Επίλεξε μία από τις συσκευές που έχουμε ενσωματώσει.</Text>
+        <View style={s.row}>
+          {(["ThronomedICE", "ThermoDOC", "GenialT31"] as const).map((type) => <Plan key={type} label={type === "GenialT31" ? "Genial T31" : type} selected={deviceType === type} onPress={() => setDeviceType(type)} />)}
+        </View>
+        <View style={s.statusRow}><View style={[s.dot, { backgroundColor: connected ? "#15966B" : scanning ? "#D28B12" : "#8A98A4" }]} /><Text style={s.strong}>{scanning ? "Αναζήτηση συσκευής…" : connected ? "Συνδεδεμένη" : bleState === "error" ? "Δεν έγινε σύνδεση" : "Αποσυνδεδεμένη"}</Text></View>
+        <Btn title={connected ? "Αποσύνδεση" : "Σύνδεση συσκευής"} onPress={connected ? disconnect : connect} busy={scanning} />
+        {!!pendingReadings.length && <Text style={s.muted}>Σε αναμονή συγχρονισμού: {pendingReadings.length}</Text>}
+        {!!lastSyncTime && <Text style={s.muted}>Τελευταίος συγχρονισμός: {lastSyncTime.toLocaleString("el-GR")}</Text>}
+        {connected && deviceType === "ThronomedICE" && <View style={{ marginTop: 10 }}>
+          <Field label="Όνομα Wi‑Fi"><TextInput value={ssid} onChangeText={setSsid} style={s.input} autoCapitalize="none" /></Field>
+          <Field label="Κωδικός Wi‑Fi"><TextInput value={wifiPassword} onChangeText={setWifiPassword} style={s.input} secureTextEntry autoCapitalize="none" /></Field>
+          <Btn title="Αποστολή ρυθμίσεων στη συσκευή" onPress={sendWifi} busy={busy} secondary />
+        </View>}
+      </Section>
 
-        {guardian && patient ? (
-          <>
-            <Section title="👤 Λογαριασμός">
-              <InfoRow label="Κηδεμόνας" value={guardian.name} />
-              <InfoRow label="Email"       value={guardian.email} />
-              <InfoRow label="Ασθενής"    value={patient.name} />
-              <InfoRow label="Patient ID"  value={String(patient.id)} />
-              <InfoRow label="Συνδρομή"
-                value={patient.subscription === "bp" ? "Προηγμένη (+Πίεση)" : "Βασική"} />
-              {patient.free_until && (
-                <InfoRow label="Δωρεάν έως"
-                  value={new Date(patient.free_until).toLocaleDateString("el-GR")} />
-              )}
-              {lastBpLevel !== "normal" && lastBpLevel !== "unknown" && (
-                <View style={s.bpAlert}>
-                  <Text style={s.bpAlertText}>Τελευταία μέτρηση πίεσης: {lastBpLevel}</Text>
-                </View>
-              )}
-              <Btn
-                label={patient.national_health_id ? "📋 Ενημέρωση Αναγνώρισης" : "📋 Προσθήκη Αναγνώρισης"}
-                onPress={() => setHealthIdModal(true)}
-                variant="secondary"
-              />
-            </Section>
+      <Section title="ΑΜΚΑ και νοσοκομειακή σύνδεση">
+        <Text style={s.muted}>Ο ΑΜΚΑ είναι προαιρετικός. Δεν γράφεται στο blockchain· η νοσοκομειακή πρόσβαση θα χρειάζεται ξεχωριστή συγκατάθεση.</Text>
+        <Field label="Τύπος αναγνωριστικού"><View style={s.row}>{Object.entries(HEALTH_ID_TYPES).slice(0, 1).map(([key, label]) => <Plan key={key} label={label} selected={healthType === key} onPress={() => setHealthType(key)} />)}</View></Field>
+        <Field label="ΑΜΚΑ"><TextInput value={healthId} onChangeText={(value) => { setHealthId(value.replace(/\D/g, "").slice(0, 11)); setHealthValid(false); setHealthStatus(""); }} style={s.input} keyboardType="number-pad" maxLength={11} /></Field>
+        {!!healthStatus && <Text style={healthValid ? s.success : s.muted}>{healthStatus}</Text>}
+        <View style={s.row}><Btn title="Έλεγχος" onPress={checkHealthId} busy={busy} secondary /><Btn title="Αποθήκευση" onPress={storeHealthId} busy={busy || !healthValid} /></View>
+        {patient?.has_health_id && <Text style={s.success}>Υπάρχει προστατευμένο αναγνωριστικό για αυτό το προφίλ.</Text>}
+      </Section>
+    </ScrollView>
+  </KeyboardAvoidingView>;
+}
 
-            {patients.length > 0 && (
-              <Section title="👶 Διαχείριση Παιδιών">
-                {patients.map((p) => (
-                  <TouchableOpacity
-                    key={p.id}
-                    style={[s.childRow, p.id === patient.id && s.childRowActive]}
-                    onPress={() => switchPatient(p.id)}>
-                    <View style={s.childRowContent}>
-                      <Text style={[s.childName, p.id === patient.id && s.childNameActive]}>
-                        {p.name}
-                      </Text>
-                      <Text style={s.childAge}>
-                        {p.birth_date ? `Γ.${new Date(p.birth_date).toLocaleDateString("el-GR")}` : "Χωρίς ΗΜ/Ν"}
-                      </Text>
-                    </View>
-                    {p.id === patient.id && <Text style={s.childCheckmark}>✓</Text>}
-                  </TouchableOpacity>
-                ))}
-                <Btn label="+ Προσθήκη Παιδιού" onPress={() => Alert.alert("Νέο Παιδί",
-                  "Συμπληρώστε τα στοιχεία του νέου παιδιού",
-                  [
-                    { text: "Ακύρωση", onPress: () => {} },
-                    { text: "Συνέχεια", onPress: () => {
-                      // Show add child form (simplified inline)
-                      Alert.prompt("Όνομα Παιδιού", "", (name) => {
-                        if (name) setNewChildName(name);
-                      });
-                    }},
-                  ])} />
-              </Section>
-            )}
-          </>
-        ) : (
-          <Section title="📝 Εγγραφή Νέου Χρήστη">
-            <Text style={s.hint}>Κηδεμόνας</Text>
-            <Field label="Όνομα">
-              <TextInput style={s.input} value={regGuardianName}
-                onChangeText={setRegGuardianName} placeholder="Γιώργος Παπαδόπουλος" />
-            </Field>
-            <Field label="Email">
-              <TextInput style={s.input} value={regGuardianEmail}
-                onChangeText={setRegGuardianEmail} placeholder="email@example.com"
-                autoCapitalize="none" keyboardType="email-address" />
-            </Field>
-
-            <Text style={[s.hint, { marginTop: 12 }]}>Ασθενής / Προστατευόμενος</Text>
-            <Field label="Όνομα">
-              <TextInput style={s.input} value={regPatientName}
-                onChangeText={setRegPatientName} placeholder="Μαρία Παπαδοπούλου" />
-            </Field>
-            <Field label="Ημερομηνία γέννησης (YYYY-MM-DD)">
-              <TextInput style={s.input} value={regPatientDob}
-                onChangeText={setRegPatientDob} placeholder="1990-06-15"
-                keyboardType="numbers-and-punctuation" />
-            </Field>
-
-            <Field label="Συνδρομή">
-              <View style={s.toggleRow}>
-                <TouchableOpacity
-                  style={[s.toggleBtn, regSubscription === "basic" && s.toggleActive]}
-                  onPress={() => setRegSubscription("basic")}>
-                  <Text style={[s.toggleText, regSubscription === "basic" && s.toggleActiveText]}>
-                    Βασική — 10€/μήνα
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[s.toggleBtn, regSubscription === "bp" && s.toggleActive]}
-                  onPress={() => setRegSubscription("bp")}>
-                  <Text style={[s.toggleText, regSubscription === "bp" && s.toggleActiveText]}>
-                    +Πίεση — 15€/μήνα
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <Text style={s.subHint}>Δωρεάν για 5 μήνες με την αγορά της συσκευής</Text>
-            </Field>
-
-            <Btn label="Εγγραφή" onPress={register} loading={registering} />
-          </Section>
-        )}
-
-        <Section title="📡 Ρύθμιση Συσκευής">
-          <Field label="Τύπος Συσκευής">
-            <TouchableOpacity style={s.pickerBtn} onPress={() =>
-              Alert.alert("Τύπος Συσκευής", "", [
-                { text: "ThronomedICE", onPress: () => setDeviceType("ThronomedICE") },
-                { text: "ThermoDOC", onPress: () => setDeviceType("ThermoDOC") },
-                { text: "Genial T31", onPress: () => setDeviceType("GenialT31") },
-              ])}>
-              <Text style={s.pickerBtnText}>
-                {deviceType === "GenialT31" ? "Genial T31" : deviceType}
-              </Text>
-            </TouchableOpacity>
-          </Field>
-
-          <View style={s.bleStatus}>
-            <View style={[s.bleDot, { backgroundColor: connected ? "#27AE60" : "#E74C3C" }]} />
-            <Text style={s.bleStatusText}>
-              {scanning ? "Σάρωση..."
-               : connected ? `Συνδεδεμένο ${deviceType === "GenialT31" ? "Genial T31" : deviceType}`
-               : "Μη συνδεδεμένο"}
-            </Text>
-          </View>
-
-          <Btn
-            label={connected ? "Αποσύνδεση" : scanning ? "Σάρωση..." : "Σύνδεση με Συσκευή"}
-            onPress={connected ? disconnect : connect}
-            variant={connected ? "secondary" : "primary"}
-            loading={scanning}
-          />
-
-          {connected && (
-            <View style={{ marginTop: 16 }}>
-              <Text style={s.hint}>Ρύθμιση WiFi (3α σύνδεση μέσω WiFi)</Text>
-              <Field label="SSID (όνομα δικτύου)">
-                <TextInput style={s.input} value={provSsid}
-                  onChangeText={setProvSsid} placeholder="HomeWiFi"
-                  autoCapitalize="none" />
-              </Field>
-              <Field label="Κωδικός Πρόσβασης">
-                <TextInput style={s.input} value={provPass}
-                  onChangeText={setProvPass} placeholder="password"
-                  secureTextEntry autoCapitalize="none" />
-              </Field>
-              <Text style={s.subHint}>
-                Patient ID: {patient?.id ?? "—"} — αποστέλλεται αυτόματα στη συσκευή
-              </Text>
-              <Btn label="Αποστολή ρυθμίσεων" onPress={sendProvision} loading={provisioning} />
-            </View>
-          )}
-
-          <View style={s.provInfo}>
-            <Text style={s.provInfoText}>
-              💡 Μετά την αποστολή, η συσκευή αποθηκεύει τις ρυθμίσεις στη μνήμην της και συνδέεται αυτόνομα
-              στο WiFi σε κάθε εκκίνηση.
-            </Text>
-          </View>
-        </Section>
-
-        <Modal visible={healthIdModal} transparent animationType="slide">
-          <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-            <View style={s.modalOverlay}>
-              <View style={s.modalContent}>
-                <Text style={s.modalTitle}>📋 Εθνική Αναγνώρηση</Text>
-
-                <Field label="Τύπος Αναγνώρισης">
-                  <TouchableOpacity style={s.pickerBtn} onPress={() =>
-                    Alert.alert("Τύπος Αναγνώρισης", "",
-                      Object.entries(HEALTH_ID_TYPES).map(([key, label]) => ({
-                        text: label,
-                        onPress: () => setHealthIdType(key),
-                      }))
-                    )}
-                  >
-                    <Text style={s.pickerBtnText}>{HEALTH_ID_TYPES[healthIdType as keyof typeof HEALTH_ID_TYPES]}</Text>
-                  </TouchableOpacity>
-                </Field>
-
-                <Field label="Αριθμός Αναγνώρισης">
-                  <TextInput
-                    style={s.input}
-                    value={healthIdValue}
-                    onChangeText={(v) => {
-                      setHealthIdValue(v);
-                      setHealthIdValid(null);
-                    }}
-                    placeholder="Εισάγετε αριθμό"
-                    autoCapitalize="none"
-                  />
-                </Field>
-
-                <Btn
-                  label="Έλεγχος"
-                  onPress={() => validateHealthId(healthIdType, healthIdValue)}
-                />
-
-                {healthIdValid !== null && (
-                  <View style={[s.validationResult, healthIdValid ? s.validationOk : s.validationErr]}>
-                    <Text style={s.validationText}>{healthIdMsg}</Text>
-                  </View>
-                )}
-
-                <View style={s.modalBtnRow}>
-                  <Btn
-                    label="Ακύρωση"
-                    onPress={() => {
-                      setHealthIdModal(false);
-                      setHealthIdValue("");
-                      setHealthIdValid(null);
-                    }}
-                    variant="secondary"
-                  />
-                  <Btn
-                    label="Αποθήκευση"
-                    onPress={saveHealthId}
-                    disabled={!healthIdValid}
-                  />
-                </View>
-              </View>
-            </View>
-          </KeyboardAvoidingView>
-        </Modal>
-
-      </ScrollView>
-
-      {/* ── Health ID Modal ──────────────────────────────────────── */}
-      <Modal visible={healthIdModal} transparent animationType="slide">
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-          <View style={s.modalOverlay}>
-            <View style={s.modalContent}>
-              <Text style={s.modalTitle}>📋 Εθνική Αναγνώρηση</Text>
-
-              <Field label="Τύπος Αναγνώρισης">
-                <TouchableOpacity style={s.pickerBtn} onPress={() =>
-                  Alert.alert("Τύπος Αναγνώρισης", "",
-                    Object.entries(HEALTH_ID_TYPES).map(([key, label]) => ({
-                      text: label,
-                      onPress: () => setHealthIdType(key),
-                    }))
-                  )}>
-                  <Text style={s.pickerBtnText}>{HEALTH_ID_TYPES[healthIdType as keyof typeof HEALTH_ID_TYPES]}</Text>
-                </TouchableOpacity>
-              </Field>
-
-              <Field label="Αριθμός Αναγνώρισης">
-                <TextInput
-                  style={s.input}
-                  value={healthIdValue}
-                  onChangeText={(v) => {
-                    setHealthIdValue(v);
-                    setHealthIdValid(null);
-                  }}
-                  placeholder="Εισάγετε αριθμό"
-                  autoCapitalize="none"
-                />
-              </Field>
-
-              <Btn
-                label="Έλεγχος"
-                onPress={() => validateHealthId(healthIdType, healthIdValue)}
-              />
-
-              {healthIdValid !== null && (
-                <View style={[s.validationResult, healthIdValid ? s.validationOk : s.validationErr]}>
-                  <Text style={s.validationText}>{healthIdMsg}</Text>
-                </View>
-              )}
-
-              <View style={s.modalBtnRow}>
-                <Btn
-                  label="Ακύρωση"
-                  onPress={() => {
-                    setHealthIdModal(false);
-                    setHealthIdValue("");
-                    setHealthIdValid(null);
-                  }}
-                  variant="secondary"
-                />
-                <Btn
-                  label="Αποθήκευση"
-                  onPress={saveHealthId}
-                  disabled={!healthIdValid}
-                />
-              </View>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-    </KeyboardAvoidingView>
-  );
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return <View style={s.section}><Text style={s.sectionTitle}>{title}</Text>{children}</View>;
+}
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <View style={s.field}><Text style={s.label}>{label}</Text>{children}</View>;
+}
+function Info({ label, value }: { label: string; value: string }) {
+  return <View style={s.info}><Text style={s.muted}>{label}</Text><Text style={s.strong}>{value}</Text></View>;
+}
+function Plan({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return <TouchableOpacity onPress={onPress} style={[s.plan, selected && s.planSelected]}><Text style={s.planText}>{label}</Text></TouchableOpacity>;
+}
+function Btn({ title, onPress, busy, secondary }: { title: string; onPress: () => void; busy?: boolean; secondary?: boolean }) {
+  return <TouchableOpacity disabled={busy} onPress={onPress} style={[s.button, secondary && s.secondary, busy && { opacity: 0.6 }]}>
+    {busy ? <ActivityIndicator color={secondary ? "#183444" : "#fff"} /> : <Text style={[s.buttonText, secondary && s.secondaryText]}>{title}</Text>}
+  </TouchableOpacity>;
 }
 
 const s = StyleSheet.create({
-  container:    { flex: 1, backgroundColor: "#F0F2F5" },
-
-  section:      { backgroundColor: "#fff", marginTop: 16, marginHorizontal: 14,
-                  borderRadius: 14, padding: 16, shadowColor: "#000",
-                  shadowOpacity: 0.06, shadowRadius: 6, elevation: 2 },
-  sectionTitle: { fontSize: 15, fontWeight: "700", color: "#2C3E50", marginBottom: 14 },
-
-  field:        { marginBottom: 12 },
-  fieldLabel:   { fontSize: 12, color: "#7F8C8D", marginBottom: 4 },
-  input:        { borderWidth: 1, borderColor: "#D5D8DC", borderRadius: 8,
-                  padding: 10, fontSize: 15, backgroundColor: "#FDFEFE" },
-
-  btn:          { borderRadius: 10, padding: 13, alignItems: "center", marginTop: 4 },
-  btnDisabled:  { opacity: 0.5 },
-  btnText:      { color: "#fff", fontSize: 15, fontWeight: "600" },
-
-  infoRow:      { flexDirection: "row", justifyContent: "space-between",
-                  paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: "#EAECEE" },
-  infoLabel:    { fontSize: 13, color: "#7F8C8D" },
-  infoValue:    { fontSize: 13, color: "#2C3E50", fontWeight: "500" },
-
-  hint:         { fontSize: 12, fontWeight: "700", color: "#5D6D7E", marginBottom: 8 },
-  subHint:      { fontSize: 11, color: "#95A5A6", marginBottom: 10, marginTop: 2 },
-
-  toggleRow:    { flexDirection: "row", gap: 10 },
-  toggleBtn:    { flex: 1, borderWidth: 1.5, borderColor: "#BDC3C7", borderRadius: 8,
-                  padding: 10, alignItems: "center" },
-  toggleActive: { borderColor: "#2C3E50", backgroundColor: "#2C3E50" },
-  toggleText:   { fontSize: 13, color: "#5D6D7E", fontWeight: "500" },
-  toggleActiveText: { color: "#fff" },
-
-  bleStatus:    { flexDirection: "row", alignItems: "center", marginBottom: 12 },
-  bleDot:       { width: 10, height: 10, borderRadius: 5, marginRight: 8 },
-  bleStatusText:{ fontSize: 14, color: "#2C3E50" },
-
-  provInfo:     { backgroundColor: "#EAF4FB", borderRadius: 8, padding: 12, marginTop: 12 },
-  provInfoText: { fontSize: 12, color: "#2874A6", lineHeight: 18 },
-
-  bpAlert:      { backgroundColor: "#FDEDEC", borderRadius: 8, padding: 10, marginTop: 10 },
-  bpAlertText:  { fontSize: 13, color: "#C0392B" },
-
-  childRow:     { flexDirection: "row", alignItems: "center", paddingVertical: 10,
-                  paddingHorizontal: 12, borderRadius: 8, marginBottom: 8,
-                  backgroundColor: "#F8F9FA", borderWidth: 1, borderColor: "#EAECEE" },
-  childRowActive: { backgroundColor: "#E8F4F8", borderColor: "#2874A6" },
-  childRowContent: { flex: 1 },
-  childName:    { fontSize: 14, fontWeight: "600", color: "#2C3E50" },
-  childNameActive: { color: "#2874A6" },
-  childAge:     { fontSize: 12, color: "#95A5A6", marginTop: 2 },
-  childCheckmark: { fontSize: 18, color: "#27AE60", marginRight: 4 },
-
-  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
-  modalContent: { backgroundColor: "#fff", borderTopLeftRadius: 20, borderTopRightRadius: 20,
-                  padding: 20, paddingBottom: 40 },
-  modalTitle:  { fontSize: 18, fontWeight: "700", color: "#2C3E50", marginBottom: 16 },
-  pickerBtn:   { borderWidth: 1, borderColor: "#D5D8DC", borderRadius: 8, padding: 12,
-                 backgroundColor: "#FDFEFE", justifyContent: "center" },
-  pickerBtnText: { fontSize: 15, color: "#2C3E50" },
-  validationResult: { borderRadius: 8, padding: 12, marginTop: 12 },
-  validationOk: { backgroundColor: "#D5F4E6" },
-  validationErr: { backgroundColor: "#FDEDEC" },
-  validationText: { fontSize: 13, color: "#27AE60", textAlign: "center" },
-  modalBtnRow: { flexDirection: "row", gap: 10, marginTop: 16 },
+  page: { flex: 1, backgroundColor: "#F0F3F5" }, section: { backgroundColor: "#fff", marginHorizontal: 12, marginTop: 14, padding: 16, borderRadius: 14 },
+  sectionTitle: { fontSize: 16, fontWeight: "700", color: "#183444", marginBottom: 12 }, info: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 5 }, strong: { color: "#183444", fontWeight: "600" }, muted: { color: "#647581", fontSize: 13, lineHeight: 19 },
+  profile: { borderWidth: 1, borderColor: "#DFE6EA", padding: 11, borderRadius: 9, marginTop: 8 }, profileActive: { borderColor: "#138A9E", backgroundColor: "#F0FBFC" },
+  warning: { backgroundColor: "#FFF6DF", padding: 12, borderRadius: 9, marginTop: 10 }, warningText: { color: "#694A05", marginBottom: 4, fontSize: 13 }, free: { color: "#155E43", backgroundColor: "#E7F7EF", borderRadius: 9, padding: 11, marginTop: 6 },
+  field: { marginTop: 10 }, label: { color: "#647581", fontSize: 12, marginBottom: 5 }, input: { borderWidth: 1, borderColor: "#D3DCE1", borderRadius: 8, padding: 10, backgroundColor: "#FCFDFD", color: "#183444" },
+  row: { flexDirection: "row", gap: 8, marginTop: 9 }, plan: { flex: 1, borderWidth: 1, borderColor: "#DFE6EA", borderRadius: 9, padding: 10, backgroundColor: "#fff", marginTop: 5 }, planSelected: { borderColor: "#138A9E", backgroundColor: "#EAF8FA" }, planText: { color: "#183444", fontSize: 12, fontWeight: "600", textAlign: "center" },
+  button: { backgroundColor: "#183444", padding: 12, borderRadius: 9, alignItems: "center", marginTop: 10, flex: 1 }, secondary: { backgroundColor: "#E7EEF1", borderWidth: 1, borderColor: "#D3DDE2" }, buttonText: { color: "#fff", fontWeight: "700", fontSize: 13 }, secondaryText: { color: "#183444" },
+  statusRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 13 }, dot: { width: 9, height: 9, borderRadius: 5 }, success: { color: "#14724F", fontSize: 13, marginTop: 8 },
 });

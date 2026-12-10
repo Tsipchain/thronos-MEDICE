@@ -1,46 +1,50 @@
-import React, { useEffect } from "react";
+import React, { useContext, useEffect } from "react";
+import { ActivityIndicator, View } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import messaging from "@react-native-firebase/messaging";
 import { BLEProvider } from "./context/BLEContext";
-import { APIProvider } from "./context/APIContext";
+import { APIContext, APIProvider } from "./context/APIContext";
 import DashboardScreen from "./screens/DashboardScreen";
 import FeverHistoryScreen from "./screens/FeverHistoryScreen";
 import SettingsScreen from "./screens/SettingsScreen";
+import AuthScreen from "./screens/AuthScreen";
 import { registerFCMToken } from "./services/api";
 
 const Tab = createBottomTabNavigator();
 
-export default function App() {
+function AppContent() {
+  const { authReady, guardian, patient, token } = useContext(APIContext);
+
   useEffect(() => {
-    const setupFCM = async () => {
-      const authStatus = await messaging().requestPermission();
-      const enabled =
-        authStatus === messaging.AuthorizationStatus.AUTHORIZED ||
-        authStatus === messaging.AuthorizationStatus.PROVISIONAL;
-      if (enabled) {
-        const token = await messaging().getToken();
-        await registerFCMToken(token);
+    if (!patient?.id || !token) return;
+    let unsubscribe = () => {};
+    const setup = async () => {
+      try {
+        const status = await messaging().requestPermission();
+        const enabled = status === messaging.AuthorizationStatus.AUTHORIZED || status === messaging.AuthorizationStatus.PROVISIONAL;
+        if (enabled) await registerFCMToken(await messaging().getToken());
+        unsubscribe = messaging().onMessage(async () => {});
+      } catch {
+        // Push notifications are optional; the account and BLE paths remain usable without FCM.
       }
     };
-    setupFCM();
+    void setup();
+    return () => unsubscribe();
+  }, [patient?.id, token]);
 
-    messaging().onMessage(async (remoteMessage) => {
-      console.log("FCM foreground message:", remoteMessage);
-    });
-  }, []);
+  if (!authReady) return <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}><ActivityIndicator size="large" /></View>;
+  if (!guardian || !token || !patient) return <AuthScreen />;
 
-  return (
-    <APIProvider>
-      <BLEProvider>
-        <NavigationContainer>
-          <Tab.Navigator>
-            <Tab.Screen name="Dashboard" component={DashboardScreen} />
-            <Tab.Screen name="Ιστορικό" component={FeverHistoryScreen} />
-            <Tab.Screen name="Ρυθμίσεις" component={SettingsScreen} />
-          </Tab.Navigator>
-        </NavigationContainer>
-      </BLEProvider>
-    </APIProvider>
-  );
+  return <NavigationContainer>
+    <Tab.Navigator>
+      <Tab.Screen name="Dashboard" component={DashboardScreen} />
+      <Tab.Screen name="Ιστορικό" component={FeverHistoryScreen} />
+      <Tab.Screen name="Ρυθμίσεις" component={SettingsScreen} />
+    </Tab.Navigator>
+  </NavigationContainer>;
+}
+
+export default function App() {
+  return <APIProvider><BLEProvider><AppContent /></BLEProvider></APIProvider>;
 }

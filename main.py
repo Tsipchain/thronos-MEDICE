@@ -1,59 +1,26 @@
-from fastapi import FastAPI, HTTPException, Depends, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
-import hashlib
-import secrets
 import os
 import logging
-import json
-import stripe
-from pydantic import BaseModel, field_validator
-
-from models import (
-    Base, Guardian, Patient, TempReading, FeverEvent, Device,
-    TempReadingIn, PatientCreate, GuardianCreate, GuardianLogin,
-    FeverEventOut, SimulateIn, HEALTH_ID_TYPES,
-    StripeCheckoutRequest,
-)
-from validators import validate_health_id
-from local_analyzer import LocalAnalyzer
-from notifications import (
-    send_fever_alert, send_high_fever_alert,
-    send_antipyretic_reminder, send_fever_ended,
-    send_spo2_alert, send_hr_alert, send_bp_alert,
-    send_rapid_fever_alert,
-)
-from blockchain import record_fever_start, record_fever_end
-from hospital_api import router as hospital_router
+from models import Base
 from thronos_integration import router as thronos_router
 from reseller_api import router as reseller_router
+from patient_api import router as patient_router
+from hospital_api import router as hospital_router
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 DB_URL = os.getenv("DATABASE_URL", "sqlite:////medice/medice.db")
-STRIPE_API_KEY = os.getenv("STRIPE_API_KEY", "")
-STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
-
-if STRIPE_API_KEY:
-    stripe.api_key = STRIPE_API_KEY
-
-# Stripe product IDs (set in Stripe dashboard)
-STRIPE_PRODUCTS = {
-    "basic": os.getenv("STRIPE_PRODUCT_BASIC", "price_basic"),
-    "premium": os.getenv("STRIPE_PRODUCT_PREMIUM", "price_premium"),
-    "family": os.getenv("STRIPE_PRODUCT_FAMILY", "price_family"),
-}
 
 _connect_args = {"check_same_thread": False} if DB_URL.startswith("sqlite") else {}
 engine       = create_engine(DB_URL, connect_args=_connect_args)
 SessionLocal = sessionmaker(bind=engine)
 
-analyzer = LocalAnalyzer()
 logger = logging.getLogger(__name__)
 
 
@@ -127,8 +94,15 @@ def _run_sqlite_startup_migrations() -> None:
             ("created_at", "DATETIME"),
         ],
         "hospital_access": [
+            ("patient_id", "INTEGER"),
             ("hospital_id", "INTEGER"),
             ("granted_at", "DATETIME"),
+            ("emr_push_url", "TEXT"),
+            ("is_active", "BOOLEAN DEFAULT 1"),
+            ("revoked_at", "DATETIME"),
+        ],
+        "hospital_staff": [
+            ("password_reset_required", "BOOLEAN DEFAULT 1"),
         ],
     }
 
@@ -180,21 +154,6 @@ def _run_sqlite_startup_migrations() -> None:
                     logger.info("SQLite startup migration added column %s.%s", table_name, col_name)
 
 
-def _hash_password(password: str) -> str:
-    salt = secrets.token_hex(16)
-    hashed = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
-    return f"{salt}:{hashed.hex()}"
-
-
-def _verify_password(password: str, password_hash: str) -> bool:
-    try:
-        salt, hashed = password_hash.split(":", 1)
-    except ValueError:
-        return False
-    check = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
-    return secrets.compare_digest(check.hex(), hashed)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs("/medice", exist_ok=True)
@@ -238,7 +197,8 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     def _safe_validation_errors() -> list[dict]:
         safe_errors = []
         for err in exc.errors():
-            item = dict(err)
+            # Pydantic's `input` may contain passwords, AMKA, or other health data.
+            item = {key: value for key, value in err.items() if key != "input"}
             ctx = item.get("ctx")
             if isinstance(ctx, dict):
                 item["ctx"] = {k: str(v) for k, v in ctx.items()}
@@ -254,9 +214,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-app.include_router(hospital_router)
+# Hospital endpoints are mounted for staging. Staff authentication, scoped access,
+# and confirmed-consent checks fail closed; no production hospital onboarding is enabled.
 app.include_router(thronos_router)
 app.include_router(reseller_router)
+app.include_router(patient_router)
+app.include_router(hospital_router)
 
 
 def get_db():

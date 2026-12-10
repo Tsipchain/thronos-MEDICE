@@ -95,7 +95,8 @@ class BlockchainService:
         req = request.Request(self._native_anchor_url(), data=body, headers=headers, method="POST")
         try:
             with request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8")) if resp.readable() else {}
+                raw = resp.read()
+                data = json.loads(raw.decode("utf-8")) if raw else {}
             for key in ("tx_hash", "tx_id", "hash", "block_hash", "id"):
                 if data.get(key):
                     return str(data[key])
@@ -164,6 +165,25 @@ class BlockchainService:
             return self._send_native(payload)
         if self.mode == "evm":
             return self._close_fever_event_evm(patient_id, index)
+        return None
+
+    async def record_consent_anchor(self, consent_hash: str, consent_ref: str, ts_unix: int) -> Optional[str]:
+        """Submit only a consent digest and random reference; never send patient identifiers or consent text."""
+        if len(consent_hash) != 64 or any(ch not in "0123456789abcdef" for ch in consent_hash.lower()):
+            return None
+        payload = {
+            "app": "thronos-medice",
+            "type": "patient_consent_digest",
+            "consent_ref": consent_ref,
+            "timestamp": int(ts_unix),
+            "payload_hash": consent_hash.lower(),
+            "node_id": THRONOS_NATIVE_NODE_ID,
+        }
+        if self.mode == "offline_replica":
+            return self._enqueue_offline(payload, consent_hash.lower())
+        if self.mode == "thronos_native":
+            return self._send_native(payload)
+        # The currently configured EVM ABI has no consent method. Fail closed.
         return None
 
     def _ready_evm(self) -> bool:
@@ -255,3 +275,7 @@ async def record_fever_end(patient_id: str, index: int) -> Optional[str]:
 
 async def get_fever_history(patient_id: str) -> list:
     return await _svc.get_fever_history(patient_id)
+
+
+async def record_consent_anchor(consent_hash: str, consent_ref: str, ts_unix: int) -> Optional[str]:
+    return await _svc.record_consent_anchor(consent_hash, consent_ref, ts_unix)

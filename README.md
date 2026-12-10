@@ -1,56 +1,87 @@
-# thronos-MEDICE
+# ThronomedICE (MEDICE)
 
-**ThronomedICE** — Decentralized child fever & vital signs monitoring, built on the Thronos blockchain.
+ThronomedICE is a patient and family health-monitoring prototype. This branch prepares account, patient-profile, subscription, device, preference, and consent-record flows for review. It is not a live patient service.
 
-## Architecture
+## Current branch status
 
-```
-[ESP32-S3 Wristband]
-    │  BLE (every 5 min)
-    ▼
-[React Native App]  ──HTTPS──►  [FastAPI Service]  (3 Railway replicas)
-                                      │
-                    ┌─────────────────┼──────────────────────┐
-                    ▼                 ▼                      ▼
-              [Redis]         [TimescaleDB]        [Thronos Chain]
-           (fever state)    (10-yr history)      (FeverHistory.sol)
-                                      │
-                                [Hospital API]  (guardian-controlled access)
-```
+- Patient accounts are independent of hospital enrollment. One account can contain multiple patient profiles.
+- Child profiles under 18 are free. Adult profiles use the agreed €10/month basic plan or €15/month plan with blood-pressure support. Billing is per adult profile.
+- Adult payment access is activated only after a Stripe subscription event confirms an active period. Payment keys and webhook signing secret must be configured before this flow can work.
+- Health identifiers are optional. The new routes store an HMAC lookup value rather than the raw AMKA/identifier; `MEDICE_PII_HMAC_KEY` is required.
+- The legacy `patients.national_health_id` database column still exists for compatibility. No automatic migration reindexes or removes values left by an older prototype; inspect and migrate that data before any real identifier is entered.
+- Native BLE code exists for ThronomedICE, ThermoDOC, and Genial T31. The browser-side connector accepts only the ThronomedICE JSON profile and standard Bluetooth Health Thermometer profile. Hardware interoperability still needs hands-on validation on Android and iOS devices.
+- Preferences can be saved privately on a patient profile. Sharing is scoped by hospital and is separate from patient registration.
+- Consent currently records a typed-name declaration and a digest submission. The name is not identity-verified, the declaration is not a verified electronic signature, and no blockchain-finality observer currently confirms it. Hospital sharing stays disabled until those checks exist.
+- The hospital API is mounted for staging with separate staff credentials, admin/nurse/doctor roles, forced initial-password rotation, consent-scoped AMKA lookup, temperature-observation alerts, and a MEDICE-local bed list. It now supports nurse/doctor shifts, patient assignments, append-only measurement/action timelines, and encrypted clinical-record entries with staff/time attribution. Real patient access remains fail-closed: consent must be active, unexpired, explicitly scoped, chain-confirmed, and activated for that hospital.
+- The typed-name declaration is not verified identity or a qualified electronic signature. There is no blockchain-finality observer, so this branch cannot establish a chain-confirmed consent by itself. Do not manually mark a consent confirmed for real patient data.
+- The nurse worklist refreshes while open and can use foreground browser notifications. FCM records whether the provider accepted a push request; this does not prove that a handset displayed it. Background Android/iOS push and hospital-approved HIS/EMR/ADT integration are not configured. Local bed assignments do not constitute an admission or transfer.
+- Tablet-ready shift/clinical-entry screens are available at `/hospital/shift`. Clinical entries are append-only and encrypted using `MEDICE_CLINICAL_RECORD_KEY`; key rotation, cohort statistics, AI training, FHIR exchange, and inter-hospital transfer are not implemented. Do not enter real patient information in this prototype.
+- The React Native app source targets Android and iOS. Installable builds still require the real EAS project ID and Firebase native configuration files, followed by device testing. No signed APK/IPA is included here.
+- Do not use the preview or this branch with real patient information or for clinical decisions.
 
-## Components
+## Monthly prices
 
-| Path | Description |
-|------|-------------|
-| `main.py` | FastAPI app — readings, fever lifecycle, FCM alerts |
-| `vital_analyzer.py` | Redis-backed temp + SpO2 + BPM state machine |
-| `blockchain.py` | Web3 client for FeverHistory.sol |
-| `hospital_api.py` | Hospital read access with guardian consent |
-| `node_heartbeat.py` | On-chain node registration & reward claiming |
-| `contracts/FeverHistory.sol` | Immutable fever records on Thronos |
-| `contracts/NodeRewardPool.sol` | 5% block reward pool for nodes/ASICs |
-| `firmware/` | ESP32-S3 Arduino firmware (MLX90614 + MAX30102) |
-| `mobile/` | React Native app (BLE + FCM) |
-| `nginx/` | Production load balancer config |
+| Profile | Monthly price |
+|---|---:|
+| Child under 18 | Free |
+| Adult, basic | €10 |
+| Adult, with blood-pressure support | €15 |
 
-## Quick Start
+Hospital pricing is a separate B2B offer and is not included in these patient prices. The proposed model treats future miner rewards as ThronosLabs revenue used to recover the hospital service cost, with the hospital service becoming free after 10 years. That model still needs a cost and reward sustainability calculation before an offer is sent.
 
-```bash
-cp .env.example .env
-# fill in THRONOS_RPC_URL, MEDICE_PRIVATE_KEY, etc.
-docker-compose up -d
-```
+## Backend configuration required before staging
 
-## Production Deploy (Railway)
+Set these as Railway service variables; never commit their values:
 
-```bash
-# Deploy contracts first
-cd contracts && python deploy.py
-# Set FEVER_CONTRACT_ADDRESS in Railway dashboard
-# Push to main → Railway auto-deploys 3 replicas
-```
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Persistent database for accounts, profiles, readings, billing and consent records |
+| `MEDICE_AUTH_SECRET` | At least 32 bytes of entropy for short-lived patient API bearer tokens |
+| `MEDICE_HOSPITAL_AUTH_SECRET` | At least 32 bytes of entropy for separate, short-lived hospital staff sessions |
+| `MEDICE_PII_HMAC_KEY` | At least 32 bytes of entropy for deterministic, non-reversible health-ID lookup |
+| `MEDICE_CLINICAL_RECORD_KEY` | Fernet key for encryption of hospital shift notes and clinical-record payloads; a secure provisioning and key-rotation plan is required |
+| `MEDICE_TEMPERATURE_OBSERVATION_C` | Non-diagnostic observation threshold in °C; defaults to `38.0` |
+| `FCM_PROJECT_ID`, `FCM_CREDENTIALS_PATH` | Optional server-side Firebase sender settings; a mobile/web push client and device registration are still required |
+| `STRIPE_API_KEY` | Stripe Checkout subscription creation |
+| `STRIPE_WEBHOOK_SECRET` | Signed Stripe webhook verification |
+| `MEDICE_WEB_APP_URL` | HTTPS return URL for Checkout; defaults to `https://medice.thronoschain.org` |
+| `THRONOS_CHAIN_MODE` and native API credentials | Chain digest submission; a submission is not finality confirmation |
 
-## Reward Pool
+Changing a secret after storing HMAC health-ID indexes requires a planned key rotation and re-indexing path. The current branch does not implement that migration.
 
-MEDICE API replicas participate in the Thronos `NodeRewardPool` (5% of block rewards).
-Run `node_heartbeat.py` on each replica to register, send heartbeats, and claim THR rewards.
+## Repository map
+
+| Path | Purpose |
+|---|---|
+| `main.py` | FastAPI setup, startup and public preview routes |
+| `auth.py`, `patient_api.py` | Patient-account authentication, profiles, billing, readings, devices, preferences and consent records |
+| `hospital_api.py`, `hospital_auth.py` | Hospital staff login/roles, consent-gated lookup, shifts, append-only events, encrypted clinical records, audit, alerts, and local bed workflow |
+| `provision_hospital_staff.py` | CLI to bootstrap an individually verified hospital administrator after institution review |
+| `reseller_api.py` | Device activation-code and reseller routes; code trials apply to one selected adult profile |
+| `blockchain.py` | Thronos chain event and consent-digest client |
+| `frontend/` | Patient web/PWA screens and synthetic hospital preview |
+| `mobile/` | React Native Android/iOS source and BLE adapters |
+| `local_analyzer.py`, `vital_analyzer.py` | Prototype analysis code; thresholds and clinical behavior are not validated |
+| `firmware/`, `hardware/`, `contracts/` | Device and chain prototypes |
+
+## Local development
+
+From `frontend/`, run `npm install` and `npm run dev`. For the API, install `requirements.txt` and run `uvicorn main:app`. The API creates database tables on startup; production schema changes should use a reviewed migration process rather than relying on `create_all`.
+
+## Tests
+
+Install the development dependencies with `pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The API tests use an isolated in-memory SQLite database and synthetic accounts only.
+
+## Hospital collaboration
+
+The public hospital demo uses `DEMO-` identifiers and synthetic readings. The staging worklist is at `/hospital/login`; the API starts under `/hospital/*`. Bootstrap a hospital administrator only after verifying the institution and its representative, using `python provision_hospital_staff.py --hospital-id ID --name NAME --email EMAIL --role admin`. Provisioned staff use individual accounts; admins can add nurses and local MEDICE beds.
+
+See [`docs/HOSPITAL_NODE_PARTICIPATION.md`](docs/HOSPITAL_NODE_PARTICIPATION.md) for the planned patient-at-home, contracted-hospital, and on-premises Thronos node boundary. A hospital node starts read-only and receives no patient data. Automatic node rewards are not currently implemented in the live block path.
+
+See [`docs/HOSPITAL_SHIFT_AND_RECORDS.md`](docs/HOSPITAL_SHIFT_AND_RECORDS.md) for the implemented shift/record prototype, test gates, and the still-disabled FHIR transfer, measurement schedules, statistics, and AI stages.
+
+Before a real pilot, the system still needs verified hospital onboarding, verified patient/guardian identity and legally reviewed consent, a chain-finality observer, production audit/retention controls, tested push delivery, hospital-approved bed assignment integration, and the required privacy, security, clinical and regulatory review. Keep production hospital credentials and real patient information out of this branch until those controls are in place.
+
+## Mobile builds
+
+See [`mobile/BUILD.md`](mobile/BUILD.md). EAS/Firebase configuration and real Android/iOS hardware are prerequisites for native builds and BLE verification.
