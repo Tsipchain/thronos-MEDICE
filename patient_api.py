@@ -41,6 +41,7 @@ from validators import validate_health_id
 router = APIRouter(tags=["patient accounts"])
 stripe.api_key = os.getenv("STRIPE_API_KEY", "")
 CONSENT_VERSION = "medice-hospital-sharing-v1"
+PATIENT_TRIAL_DAYS = 7
 
 
 class GuardianInput(BaseModel):
@@ -271,6 +272,25 @@ def _new_patient(db: Session, guardian: Guardian, payload: PatientInput) -> Pati
         raise HTTPException(status_code=400, detail="Birth date cannot be in the future.")
     if payload.birth_date < date(1900, 1, 1):
         raise HTTPException(status_code=400, detail="Birth date is outside the supported range.")
+    minor = _is_minor(payload.birth_date)
+    trial_end = None
+    if not minor:
+        now = datetime.utcnow()
+        trial_end = guardian.trial_ends_at
+        if trial_end and trial_end <= now:
+            trial_end = None
+        elif not trial_end:
+            previous_adults = db.query(Patient).filter(
+                Patient.guardian_id == guardian.id,
+                Patient.birth_date.is_not(None),
+            ).all()
+            if not any(
+                row.birth_date and not _is_minor(row.birth_date)
+                for row in previous_adults
+            ):
+                trial_end = now + timedelta(days=PATIENT_TRIAL_DAYS)
+                guardian.trial_ends_at = trial_end
+                guardian.subscription_status = "trial"
     dob = datetime.combine(payload.birth_date, time.min)
     patient = Patient(
         name=payload.name.strip(),
@@ -282,12 +302,13 @@ def _new_patient(db: Session, guardian: Guardian, payload: PatientInput) -> Pati
     db.add(patient)
     db.flush()
     _save_health_identifier(db, patient, payload, payload.country.upper())
-    amount = 0 if _is_minor(payload.birth_date) else (1500 if payload.subscription == "bp" else 1000)
+    amount = 0 if minor else (1500 if payload.subscription == "bp" else 1000)
     db.add(PatientBilling(
         patient_id=patient.id,
         plan=payload.subscription,
-        status="free_minor" if _is_minor(payload.birth_date) else "payment_required",
+        status="free_minor" if minor else ("trial" if trial_end else "payment_required"),
         monthly_amount_cents=amount,
+        current_period_end=trial_end,
     ))
     if guardian.active_patient_id is None:
         guardian.active_patient_id = patient.id
@@ -311,6 +332,11 @@ def _auth_response(db: Session, guardian: Guardian, patient: Patient, access_tok
 @router.post("/register")
 def register(payload: RegistrationInput, db: Session = Depends(get_db)):
     require_auth_configuration()
+    if _is_minor(payload.patient.birth_date):
+        raise HTTPException(
+            status_code=400,
+            detail="An adult must create the account first. Sign in as the parent or guardian, then add the child profile for free.",
+        )
     email = payload.guardian.email
     if db.query(Guardian.id).filter(Guardian.email == email).first():
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
@@ -428,7 +454,8 @@ def patient_plan(patient_id: int, guardian: Guardian = Depends(get_current_guard
     period_end = billing.get("current_period_end")
     days_left = 0
     if period_end and billing["status"] == "trial":
-        days_left = max(0, (datetime.fromisoformat(period_end) - datetime.utcnow()).days)
+        seconds_left = (datetime.fromisoformat(period_end) - datetime.utcnow()).total_seconds()
+        days_left = max(0, int((seconds_left + 86_399) // 86_400))
     return {"subscription": patient.subscription, "in_trial": billing["status"] == "trial", "trial_days_left": days_left,
             "billing": billing, "national_health_id_type": patient.national_health_id_type,
             "has_health_id": db.query(PatientHealthIdentifier.id).filter(PatientHealthIdentifier.patient_id == patient.id).first() is not None}
@@ -751,6 +778,9 @@ def create_billing_checkout(patient_id: int, payload: dict, request: Request, gu
     billing.plan = plan
     billing.monthly_amount_cents = 1000 if plan == "basic" else 1500
     patient.subscription = plan
+    subscription_data = {"metadata": {"guardian_id": str(guardian.id), "patient_id": str(patient.id), "plan": plan}}
+    if billing.status == "trial" and billing.current_period_end and billing.current_period_end > datetime.utcnow():
+        subscription_data["trial_end"] = int(billing.current_period_end.replace(tzinfo=ZoneInfo("UTC")).timestamp())
     web_origin = os.getenv("MEDICE_WEB_APP_URL", "https://medice.thronoschain.org").rstrip("/")
     if not web_origin.startswith("https://"):
         raise HTTPException(status_code=503, detail="The patient app billing return address is not configured securely.")
@@ -769,14 +799,18 @@ def create_billing_checkout(patient_id: int, payload: dict, request: Request, gu
             customer_email=guardian.email,
             client_reference_id=str(patient.id),
             metadata={"guardian_id": str(guardian.id), "patient_id": str(patient.id), "plan": plan},
-            subscription_data={"metadata": {"guardian_id": str(guardian.id), "patient_id": str(patient.id), "plan": plan}},
+            subscription_data=subscription_data,
             success_url=f"{web_origin}/dashboard?billing=success",
             cancel_url=f"{web_origin}/dashboard?billing=cancelled",
         )
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=502, detail="Could not create the payment session.") from exc
-    billing.status = "checkout_pending"
+    # Keep an already running account trial active if checkout is abandoned. The
+    # local trial began at signup; the Stripe checkout only attaches a payment
+    # method so billing can begin automatically on that same expiry date.
+    if not (billing.status == "trial" and billing.current_period_end and billing.current_period_end > datetime.utcnow()):
+        billing.status = "checkout_pending"
     billing.stripe_checkout_id = session.id
     db.commit()
     return {"checkout_url": session.url, "session_id": session.id, "plan": plan,
@@ -809,8 +843,10 @@ async def stripe_webhook(request: Request, stripe_signature: Optional[str] = Hea
     if event_type == "checkout.session.completed":
         if data.get("mode") == "subscription" and data.get("subscription"):
             # Checkout completion alone is not subscription-period confirmation.
-            # Access is enabled by the subsequent subscription event with a period end.
-            billing.status = "checkout_pending"
+            # Keep a not-yet-expired local trial active until Stripe confirms the
+            # trialing subscription and its period end in the subscription event.
+            if not (billing.status == "trial" and billing.current_period_end and billing.current_period_end > datetime.utcnow()):
+                billing.status = "checkout_pending"
             billing.stripe_subscription_id = data.get("subscription")
             billing.stripe_checkout_id = data.get("id")
             billing.plan = metadata.get("plan") or billing.plan
@@ -819,7 +855,7 @@ async def stripe_webhook(request: Request, stripe_signature: Optional[str] = Hea
         billing.status = "cancelled"
         billing.current_period_end = datetime.utcfromtimestamp(data["current_period_end"]) if data.get("current_period_end") else billing.current_period_end
     elif event_type in {"customer.subscription.created", "customer.subscription.updated"}:
-        billing.status = "active" if data.get("status") in {"active", "trialing"} else "past_due" if data.get("status") == "past_due" else "cancelled"
+        billing.status = "trial" if data.get("status") == "trialing" else "active" if data.get("status") == "active" else "past_due" if data.get("status") == "past_due" else "cancelled"
         billing.stripe_subscription_id = data.get("id") or billing.stripe_subscription_id
         billing.current_period_end = datetime.utcfromtimestamp(data["current_period_end"]) if data.get("current_period_end") else billing.current_period_end
         subscription_plan = (data.get("metadata", {}) or {}).get("plan")
