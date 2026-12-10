@@ -139,6 +139,99 @@ def test_trial_checkout_keeps_original_expiry_and_monthly_price(api, monkeypatch
     assert plan["billing"]["status"] == "trial"
 
 
+def test_stripe_checkout_is_verified_and_existing_card_cannot_create_duplicate_subscription(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("MEDICE_AUTH_SECRET", "test-auth-key-with-at-least-32-bytes-long")
+    monkeypatch.setattr(patient_api.stripe, "api_key", "sk_test_medice")
+    created = client.post("/register", json=registration()).json()
+    headers = {"Authorization": f"Bearer {created['access_token']}"}
+    monkeypatch.setattr(patient_api.stripe.checkout.Session, "create", lambda **kwargs: SimpleNamespace(
+        id="cs_test_verify", url="https://checkout.example.test/session"))
+    checkout = client.post(
+        f"/patients/{created['patient_id']}/billing/checkout",
+        headers=headers,
+        json={"plan": "bp"},
+    )
+    assert checkout.status_code == 200
+
+    period_end = int((datetime.utcnow() + timedelta(days=7)).timestamp())
+    monkeypatch.setattr(patient_api.stripe.checkout.Session, "retrieve", lambda session_id: {
+        "id": session_id,
+        "mode": "subscription",
+        "status": "complete",
+        "client_reference_id": str(created["patient_id"]),
+        "metadata": {
+            "guardian_id": str(created["guardian_id"]),
+            "patient_id": str(created["patient_id"]),
+            "plan": "bp",
+        },
+        "subscription": "sub_test_verify",
+    })
+    monkeypatch.setattr(patient_api.stripe.Subscription, "retrieve", lambda subscription_id: {
+        "id": subscription_id,
+        "status": "trialing",
+        "current_period_end": period_end,
+        "metadata": {
+            "guardian_id": str(created["guardian_id"]),
+            "patient_id": str(created["patient_id"]),
+            "plan": "bp",
+        },
+    })
+
+    verified = client.post(
+        f"/patients/{created['patient_id']}/billing/verify-checkout",
+        headers=headers,
+        json={"session_id": "cs_test_verify"},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["status"] == "trial"
+    assert verified.json()["payment_method_on_file"] is True
+    assert verified.json()["monthly_amount_eur"] == 15
+
+    duplicate = client.post(
+        f"/patients/{created['patient_id']}/billing/checkout",
+        headers=headers,
+        json={"plan": "basic"},
+    )
+    assert duplicate.status_code == 409
+
+
+def test_patient_list_refreshes_completed_stripe_checkout_for_mobile_return(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("MEDICE_AUTH_SECRET", "test-auth-key-with-at-least-32-bytes-long")
+    monkeypatch.setattr(patient_api.stripe, "api_key", "sk_test_medice")
+    created = client.post("/register", json=registration()).json()
+    headers = {"Authorization": f"Bearer {created['access_token']}"}
+    monkeypatch.setattr(patient_api.stripe.checkout.Session, "create", lambda **kwargs: SimpleNamespace(
+        id="cs_test_mobile", url="https://checkout.example.test/session"))
+    client.post(
+        f"/patients/{created['patient_id']}/billing/checkout",
+        headers=headers,
+        json={"plan": "basic"},
+    )
+    period_end = int((datetime.utcnow() + timedelta(days=7)).timestamp())
+    monkeypatch.setattr(patient_api.stripe.checkout.Session, "retrieve", lambda session_id: {
+        "id": session_id,
+        "mode": "subscription",
+        "status": "complete",
+        "client_reference_id": str(created["patient_id"]),
+        "metadata": {"guardian_id": str(created["guardian_id"]), "patient_id": str(created["patient_id"]), "plan": "basic"},
+        "subscription": "sub_test_mobile",
+    })
+    monkeypatch.setattr(patient_api.stripe.Subscription, "retrieve", lambda subscription_id: {
+        "id": subscription_id,
+        "status": "trialing",
+        "current_period_end": period_end,
+        "metadata": {"guardian_id": str(created["guardian_id"]), "patient_id": str(created["patient_id"]), "plan": "basic"},
+    })
+
+    patients = client.get("/guardians/me/patients", headers=headers)
+
+    assert patients.status_code == 200
+    assert patients.json()[0]["billing"]["status"] == "trial"
+    assert patients.json()[0]["billing"]["payment_method_on_file"] is True
+
+
 def test_adult_profiles_remain_owner_scoped(api, monkeypatch):
     client, _ = api
     monkeypatch.setenv("MEDICE_AUTH_SECRET", "test-auth-key-with-at-least-32-bytes-long")
