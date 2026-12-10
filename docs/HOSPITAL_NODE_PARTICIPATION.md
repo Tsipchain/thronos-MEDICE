@@ -39,4 +39,8 @@ Do not promise a hospital a reward rate, a discount, or free service funded by n
 5. Size the hospital server from measured chain storage, sync bandwidth, uptime and support requirements. Start as a read-only node; enable any reward participation only through the approved node registry and payout rules.
 6. Admit real patient data only after the hospital has signed the pilot terms and all technical and institutional gates are complete.
 
-Hardware sizing and hospital pricing remain separate decisions after the chain and staging work is complete.
+## Server equipment in the hospital offer
+
+The commercial offer can include the server, UPS, installation and monitoring as a distinct equipment package. It can be quoted as a one-time hospital-owned purchase or as a managed monthly service where ThronosLabs supplies and maintains the hardware. The equipment price must be based on measured chain storage, growth, sync traffic, uptime, backup and replacement needs after staging; no specification or amount is assumed here.
+
+Equipment ownership and node-reward eligibility are separate terms. Any reward participation remains conditional on the production registry, governance approval, verified service and payout path described above.
