@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from auth import create_access_token, get_current_guardian, get_db, hash_password, verify_password
+from auth import create_access_token, get_current_guardian, get_db, hash_password, require_auth_configuration, verify_password
 from models import (
     Device,
     FeverEvent,
@@ -294,14 +294,14 @@ def _new_patient(db: Session, guardian: Guardian, payload: PatientInput) -> Pati
     return patient
 
 
-def _auth_response(db: Session, guardian: Guardian, patient: Patient) -> dict:
+def _auth_response(db: Session, guardian: Guardian, patient: Patient, access_token: str) -> dict:
     return {
         "guardian_id": guardian.id,
         "name": guardian.name,
         "email": guardian.email,
         "patients": [_patient_json(db, p) for p in guardian.patients],
         "patient_id": patient.id,
-        "access_token": create_access_token(guardian.id),
+        "access_token": access_token,
         "token_type": "bearer",
         "expires_in": 12 * 60 * 60,
     }
@@ -309,6 +309,7 @@ def _auth_response(db: Session, guardian: Guardian, patient: Patient) -> dict:
 
 @router.post("/register")
 def register(payload: RegistrationInput, db: Session = Depends(get_db)):
+    require_auth_configuration()
     email = payload.guardian.email
     if db.query(Guardian.id).filter(Guardian.email == email).first():
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
@@ -320,18 +321,21 @@ def register(payload: RegistrationInput, db: Session = Depends(get_db)):
     db.add(guardian)
     db.flush()
     patient = _new_patient(db, guardian, payload.patient)
+    # Mint the session before committing, so a bad/missing key cannot leave an
+    # account that was created successfully but cannot sign in.
+    access_token = create_access_token(guardian.id)
+    response = _auth_response(db, guardian, patient, access_token)
     try:
         db.commit()
     except Exception:
         db.rollback()
         raise
-    db.refresh(guardian)
-    db.refresh(patient)
-    return _auth_response(db, guardian, patient)
+    return response
 
 
 @router.post("/login")
 def login(payload: LoginInput, db: Session = Depends(get_db)):
+    require_auth_configuration()
     email = payload.email.strip().lower()
     guardian = db.query(Guardian).filter(Guardian.email == email).first()
     if not guardian or not verify_password(payload.password, guardian.password_hash):
@@ -341,10 +345,12 @@ def login(payload: LoginInput, db: Session = Depends(get_db)):
     patients = db.query(Patient).filter(Patient.guardian_id == guardian.id).order_by(Patient.id).all()
     if not patients:
         raise HTTPException(status_code=409, detail="This account has no patient profile. Contact support.")
+    access_token = create_access_token(guardian.id)
     patient = next((p for p in patients if p.id == guardian.active_patient_id), patients[0])
     guardian.active_patient_id = patient.id
+    response = _auth_response(db, guardian, patient, access_token)
     db.commit()
-    return _auth_response(db, guardian, patient)
+    return response
 
 
 @router.get("/guardians/me")
