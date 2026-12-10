@@ -1,6 +1,6 @@
-import React, { useContext, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator, Alert, KeyboardAvoidingView, Linking, Platform, ScrollView,
+  ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Linking, Platform, ScrollView,
   StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from "react-native";
 import { APIContext } from "../context/APIContext";
@@ -22,7 +22,7 @@ function under18(value: string) {
 }
 
 export default function SettingsScreen() {
-  const { guardian, patient, patients, createPatient, setActivePatient, validateHealthId, saveHealthId, createCheckoutSession, logout } = useContext(APIContext);
+  const { guardian, patient, patients, createPatient, setActivePatient, validateHealthId, saveHealthId, createCheckoutSession, fetchPatients, logout } = useContext(APIContext);
   const { connected, scanning, bleState, connect, disconnect, provision, deviceType, setDeviceType, pendingReadings, lastSyncTime } = useContext(BLEContext);
   const [newName, setNewName] = useState("");
   const [newBirthDate, setNewBirthDate] = useState("");
@@ -35,6 +35,15 @@ export default function SettingsScreen() {
   const [ssid, setSsid] = useState("");
   const [wifiPassword, setWifiPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const fetchPatientsRef = useRef(fetchPatients);
+  fetchPatientsRef.current = fetchPatients;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void fetchPatientsRef.current();
+    });
+    return () => subscription.remove();
+  }, []);
 
   const addPatient = async () => {
     if (!newName.trim() || !newBirthDate) { Alert.alert("Στοιχεία ασθενή", "Συμπλήρωσε όνομα και ημερομηνία γέννησης."); return; }
@@ -110,9 +119,11 @@ export default function SettingsScreen() {
         </TouchableOpacity>)}
         {(patient?.billing?.requires_payment || patient?.billing?.status === "trial") && <View style={s.warning}>
           <Text style={s.warningText}>{patient?.billing?.status === "trial"
-            ? `Δωρεάν δοκιμή: απομένουν ${trialDaysLeft} ημέρες. Πρόσθεσε κάρτα για αυτόματη μηνιαία χρέωση €${patient?.subscription === "bp" ? 15 : 10} μετά τη δοκιμή.`
+            ? patient?.billing?.payment_method_on_file
+              ? `Η κάρτα έχει καταχωρηθεί. Απομένουν ${trialDaysLeft} ημέρες· μετά ξεκινά αυτόματα η χρέωση €${patient?.subscription === "bp" ? 15 : 10}/μήνα.`
+              : `Δωρεάν δοκιμή: απομένουν ${trialDaysLeft} ημέρες. Πρόσθεσε κάρτα για αυτόματη μηνιαία χρέωση €${patient?.subscription === "bp" ? 15 : 10} μετά τη δοκιμή.`
             : `Η συνδρομή ενηλίκου χρειάζεται ενεργοποίηση: €${patient?.subscription === "bp" ? 15 : 10} τον μήνα.`}</Text>
-          <Btn title={patient?.billing?.status === "trial" ? "Προσθήκη κάρτας για συνέχεια" : "Μετάβαση στην πληρωμή"} onPress={pay} busy={busy} />
+          {!patient?.billing?.payment_method_on_file && <Btn title={patient?.billing?.status === "trial" ? "Προσθήκη κάρτας για συνέχεια" : "Μετάβαση στην πληρωμή"} onPress={pay} busy={busy} />}
         </View>}
         <Btn title="Αποσύνδεση" onPress={logout} secondary />
       </Section>

@@ -84,6 +84,10 @@ class LoginInput(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class CheckoutSessionVerifyInput(BaseModel):
+    session_id: str = Field(min_length=10, max_length=255)
+
+
 class HealthIdentifierInput(BaseModel):
     health_id_type: str
     health_id: str = Field(min_length=4, max_length=40)
@@ -200,10 +204,15 @@ def _billing_for(db: Session, patient: Patient, ensure: bool = False) -> dict:
         billing.status = "payment_required"
         if ensure:
             db.commit()
-    if billing and billing.status in {"active", "trial"}:
-        if not billing.current_period_end or billing.current_period_end <= datetime.utcnow():
-            billing.status = "payment_required"
-            billing.stripe_subscription_id = None
+    if billing:
+        now = datetime.utcnow()
+        period_expired = not billing.current_period_end or billing.current_period_end <= now
+        checkout_needs_refresh = bool(billing.stripe_checkout_id and not billing.stripe_subscription_id)
+        period_needs_refresh = billing.status in {"active", "trial", "checkout_pending"} and period_expired
+        if stripe.api_key and (checkout_needs_refresh or period_needs_refresh):
+            refreshed = _refresh_stripe_billing(billing)
+            if not refreshed and period_expired and billing.status in {"active", "trial", "checkout_pending"}:
+                billing.status = "payment_required"
             if ensure:
                 db.commit()
     if not billing and ensure:
@@ -223,8 +232,63 @@ def _billing_for(db: Session, patient: Patient, ensure: bool = False) -> dict:
         "monthly_amount_eur": (billing.monthly_amount_cents if billing else amount) / 100,
         "currency": "EUR",
         "current_period_end": billing.current_period_end.isoformat() if billing and billing.current_period_end else None,
+        "payment_method_on_file": bool(billing and billing.stripe_subscription_id),
         "requires_payment": status not in {"active", "trial", "free_minor"},
     }
+
+
+def _stripe_period_end(subscription) -> Optional[datetime]:
+    timestamp = subscription.get("current_period_end")
+    if not timestamp:
+        items = subscription.get("items", {}).get("data", [])
+        timestamp = next((item.get("current_period_end") for item in items if item.get("current_period_end")), None)
+    return datetime.utcfromtimestamp(timestamp) if timestamp else None
+
+
+def _stripe_billing_status(subscription) -> str:
+    status = subscription.get("status")
+    if status == "trialing":
+        return "trial"
+    if status == "active":
+        return "active"
+    if status in {"past_due", "unpaid", "incomplete"}:
+        return "past_due"
+    if status in {"canceled", "incomplete_expired", "paused"}:
+        return "cancelled"
+    return "payment_required"
+
+
+def _refresh_stripe_billing(billing: PatientBilling) -> bool:
+    """Refresh an expired local period against Stripe, failing closed on errors."""
+    if not stripe.api_key:
+        return False
+    try:
+        subscription_id = billing.stripe_subscription_id
+        if not subscription_id and billing.stripe_checkout_id:
+            session = stripe.checkout.Session.retrieve(billing.stripe_checkout_id)
+            metadata = session.get("metadata", {}) or {}
+            if (
+                session.get("status") != "complete"
+                or session.get("mode") != "subscription"
+                or str(session.get("client_reference_id") or "") != str(billing.patient_id)
+                or str(metadata.get("patient_id") or "") != str(billing.patient_id)
+            ):
+                return False
+            subscription_id = session.get("subscription")
+        if not subscription_id:
+            return False
+        subscription = stripe.Subscription.retrieve(subscription_id)
+        period_end = _stripe_period_end(subscription)
+        status = _stripe_billing_status(subscription)
+        billing.stripe_subscription_id = subscription.get("id") or subscription_id
+        if period_end:
+            billing.current_period_end = period_end
+        if status == "trial" and (not period_end or period_end <= datetime.utcnow()):
+            status = "payment_required"
+        billing.status = status
+        return status in {"active", "trial"} and bool(period_end and period_end > datetime.utcnow())
+    except Exception:
+        return False
 
 
 def _patient_json(db: Session, patient: Patient) -> dict:
@@ -773,8 +837,8 @@ def create_billing_checkout(patient_id: int, payload: dict, request: Request, gu
     if not billing:
         billing = PatientBilling(patient_id=patient.id, plan=plan, status="payment_required", monthly_amount_cents=1000 if plan == "basic" else 1500)
         db.add(billing)
-    if billing.status == "active":
-        raise HTTPException(status_code=409, detail="An active adult subscription already exists. Contact support to change plans.")
+    if billing.stripe_subscription_id:
+        raise HTTPException(status_code=409, detail="A Stripe subscription is already attached to this profile. Use the existing subscription or contact support to change plans.")
     billing.plan = plan
     billing.monthly_amount_cents = 1000 if plan == "basic" else 1500
     patient.subscription = plan
@@ -800,7 +864,7 @@ def create_billing_checkout(patient_id: int, payload: dict, request: Request, gu
             client_reference_id=str(patient.id),
             metadata={"guardian_id": str(guardian.id), "patient_id": str(patient.id), "plan": plan},
             subscription_data=subscription_data,
-            success_url=f"{web_origin}/dashboard?billing=success",
+            success_url=f"{web_origin}/dashboard?billing=success&session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{web_origin}/dashboard?billing=cancelled",
         )
     except Exception as exc:
@@ -814,6 +878,57 @@ def create_billing_checkout(patient_id: int, payload: dict, request: Request, gu
     billing.stripe_checkout_id = session.id
     db.commit()
     return {"checkout_url": session.url, "session_id": session.id, "plan": plan,
+            "monthly_amount_eur": billing.monthly_amount_cents / 100, "currency": "EUR"}
+
+
+@router.post("/patients/{patient_id}/billing/verify-checkout")
+def verify_billing_checkout(patient_id: int, payload: CheckoutSessionVerifyInput, guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
+    patient = _owned_patient(db, guardian, patient_id)
+    if not patient.birth_date or _is_minor(patient.birth_date):
+        raise HTTPException(status_code=400, detail="Minor profiles do not require a paid subscription.")
+    if not stripe.api_key:
+        raise HTTPException(status_code=503, detail="Card payments are not configured yet.")
+    billing = db.query(PatientBilling).filter(PatientBilling.patient_id == patient.id).first()
+    if not billing or not billing.stripe_checkout_id or not hmac.compare_digest(billing.stripe_checkout_id, payload.session_id):
+        raise HTTPException(status_code=404, detail="Checkout session not found for this patient profile.")
+    try:
+        session = stripe.checkout.Session.retrieve(payload.session_id)
+        metadata = session.get("metadata", {}) or {}
+        if (
+            session.get("mode") != "subscription"
+            or session.get("status") != "complete"
+            or str(session.get("client_reference_id") or "") != str(patient.id)
+            or str(metadata.get("patient_id") or "") != str(patient.id)
+            or str(metadata.get("guardian_id") or "") != str(guardian.id)
+        ):
+            raise HTTPException(status_code=409, detail="Stripe has not confirmed this checkout for the patient profile.")
+        subscription_id = session.get("subscription")
+        if not subscription_id:
+            raise HTTPException(status_code=409, detail="Stripe checkout has no subscription attached yet.")
+        subscription = stripe.Subscription.retrieve(subscription_id)
+        subscription_metadata = subscription.get("metadata", {}) or {}
+        if (
+            str(subscription_metadata.get("patient_id") or "") != str(patient.id)
+            or str(subscription_metadata.get("guardian_id") or "") != str(guardian.id)
+        ):
+            raise HTTPException(status_code=409, detail="Stripe subscription ownership could not be verified.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not verify the Stripe checkout session.") from exc
+
+    status = _stripe_billing_status(subscription)
+    period_end = _stripe_period_end(subscription)
+    billing.stripe_subscription_id = subscription.get("id") or subscription_id
+    billing.plan = metadata.get("plan") if metadata.get("plan") in {"basic", "bp"} else billing.plan
+    billing.monthly_amount_cents = 1500 if billing.plan == "bp" else 1000
+    billing.current_period_end = period_end or billing.current_period_end
+    billing.status = status
+    if status == "trial" and (not period_end or period_end <= datetime.utcnow()):
+        billing.status = "payment_required"
+    db.commit()
+    return {"status": billing.status, "payment_method_on_file": bool(billing.stripe_subscription_id),
+            "plan": billing.plan, "current_period_end": billing.current_period_end.isoformat() if billing.current_period_end else None,
             "monthly_amount_eur": billing.monthly_amount_cents / 100, "currency": "EUR"}
 
 

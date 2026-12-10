@@ -3,7 +3,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import Link from 'next/link';
-import { clearSession, createCheckoutSession, getMyPatients, getVitals, getFeverHistory, getPatientPlan, getPatientDevices, setActivePatient } from '@/lib/api';
+import { clearSession, createCheckoutSession, getMyPatients, getVitals, getFeverHistory, getPatientPlan, getPatientDevices, setActivePatient, verifyCheckoutSession } from '@/lib/api';
 import VitalCard from '@/components/VitalCard';
 import FeverHistoryTable from '@/components/FeverHistoryTable';
 
@@ -52,10 +52,8 @@ function DashboardContent() {
     if (g) setGuardian(JSON.parse(g));
     setReady(true);
 
-    // Show success message if returning from Stripe
-    if (params.get('success') || params.get('billing') === 'success') {
-      setSuccessMsg('Η πληρωμή ολοκληρώθηκε. Η πρόσβαση ενεργοποιείται όταν η συνδρομή επιβεβαιωθεί από Stripe.');
-      setTimeout(() => setSuccessMsg(''), 5000);
+    if (params.get('success') && !params.get('session_id')) {
+      setSuccessMsg('Η ολοκλήρωση της πληρωμής θα επιβεβαιωθεί από το Stripe.');
     }
   }, [router, params]);
 
@@ -71,11 +69,31 @@ function DashboardContent() {
     () => getFeverHistory(patient.id),
     { refreshInterval: 60_000 },
   );
-  const { data: plan } = useSWR(
+  const { data: plan, mutate: mutatePlan } = useSWR(
     ready ? ['plan', patient?.id] : null,
     () => getPatientPlan(patient.id),
     { refreshInterval: 0 },
   );
+
+  useEffect(() => {
+    const sessionId = params.get('session_id');
+    if (!ready || !patient?.id || params.get('billing') !== 'success' || !sessionId) return;
+    let active = true;
+    (async () => {
+      try {
+        const verified = await verifyCheckoutSession(patient.id, sessionId);
+        await mutatePlan();
+        if (active) setSuccessMsg(verified.status === 'trial'
+          ? 'Η κάρτα αποθηκεύτηκε με επιτυχία. Η μηνιαία χρέωση θα ξεκινήσει μετά τη δωρεάν δοκιμή.'
+          : 'Η συνδρομή επιβεβαιώθηκε από το Stripe.');
+      } catch (reason: any) {
+        if (active) setCheckoutError(reason?.message || 'Δεν επιβεβαιώθηκε ακόμη η συνδρομή από το Stripe.');
+      } finally {
+        if (active) router.replace('/dashboard?billing=success');
+      }
+    })();
+    return () => { active = false; };
+  }, [ready, patient?.id, params, router, mutatePlan]);
   const { data: devices } = useSWR(
     ready ? ['devices', patient?.id] : null,
     () => getPatientDevices(patient.id),
@@ -164,10 +182,12 @@ function DashboardContent() {
         {(plan?.billing?.requires_payment || plan?.billing?.status === 'trial') && <div className="mb-6 rounded-2xl border border-cyan-300 bg-cyan-50 p-5">
           <h2 className="font-bold text-cyan-950">{plan.billing.status === 'trial' ? 'Δωρεάν δοκιμή ενηλίκου' : 'Ενεργοποίηση συνδρομής ενηλίκου'}</h2>
           <p className="mt-1 text-sm text-cyan-900">{plan.billing.status === 'trial'
-            ? `Απομένουν ${plan.trial_days_left} ημέρες. Πρόσθεσε κάρτα για να συνεχιστεί αυτόματα η συνδρομή με ${plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα μετά τη δοκιμή.`
+            ? plan.billing.payment_method_on_file
+              ? `Η κάρτα έχει καταχωρηθεί. Απομένουν ${plan.trial_days_left} ημέρες· μετά θα ξεκινήσει αυτόματα η χρέωση €${plan.billing.plan === 'bp' ? '15' : '10'} τον μήνα.`
+              : `Απομένουν ${plan.trial_days_left} ημέρες. Πρόσθεσε κάρτα για να συνεχιστεί αυτόματα η συνδρομή με ${plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα μετά τη δοκιμή.`
             : `${plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα · ${plan.billing.plan === 'bp' ? 'με μετρήσεις πίεσης' : 'βασικό πρόγραμμα'}. Οι μετρήσεις και οι συσκευές θα ενεργοποιηθούν μετά την επιβεβαίωση πληρωμής.`}</p>
           {checkoutError && <p role="alert" className="mt-2 text-sm text-red-700">{checkoutError}</p>}
-          <button onClick={startCheckout} disabled={checkoutBusy} className="mt-3 rounded-lg bg-cyan-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{checkoutBusy ? 'Μετάβαση στην πληρωμή…' : plan.billing.status === 'trial' ? 'Προσθήκη κάρτας για συνέχεια' : 'Ενεργοποίηση πληρωμής'}</button>
+          {!plan.billing.payment_method_on_file && <button onClick={startCheckout} disabled={checkoutBusy} className="mt-3 rounded-lg bg-cyan-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{checkoutBusy ? 'Μετάβαση στην πληρωμή…' : plan.billing.status === 'trial' ? 'Προσθήκη κάρτας για συνέχεια' : 'Ενεργοποίηση πληρωμής'}</button>}
         </div>}
 
         <div className="flex items-center justify-between mb-6">

@@ -130,8 +130,14 @@ export function APIProvider({ children }: { children: React.ReactNode }) {
   const fetchPatients = async () => {
     try {
       const response = await axios.get(`${DEFAULT_API_URL}/guardians/me/patients`, { headers: authHeaders() });
-      setPatients(response.data);
-      await AsyncStorage.setItem("medice_patients", JSON.stringify(response.data));
+      const refreshed = response.data;
+      setPatients(refreshed);
+      await AsyncStorage.setItem("medice_patients", JSON.stringify(refreshed));
+      const activePatient = refreshed.find((item: any) => item.id === patient?.id);
+      if (activePatient) {
+        setPatient(activePatient);
+        await AsyncStorage.setItem("medice_patient", JSON.stringify(activePatient));
+      }
     } catch { /* keep the last local list; the next authenticated request can retry */ }
   };
 
