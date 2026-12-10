@@ -38,7 +38,9 @@ class Guardian(Base):
     trial_ends_at        = Column(DateTime, nullable=True)
     subscription_renews_at = Column(DateTime, nullable=True)
     created_at           = Column(DateTime, default=datetime.utcnow)
-    # Guardian.active_patient_id is a second FK to patients; keep this\n    # collection explicitly bound to Patient.guardian_id.\n    patients      = relationship("Patient", back_populates="guardian", foreign_keys="Patient.guardian_id")
+    # Guardian.active_patient_id is a second FK to patients; keep this
+    # collection explicitly bound to Patient.guardian_id.
+    patients      = relationship("Patient", back_populates="guardian", foreign_keys="Patient.guardian_id")
 
 
 class Patient(Base):
