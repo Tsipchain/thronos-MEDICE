@@ -38,7 +38,7 @@ class Guardian(Base):
     trial_ends_at        = Column(DateTime, nullable=True)
     subscription_renews_at = Column(DateTime, nullable=True)
     created_at           = Column(DateTime, default=datetime.utcnow)
-    patients      = relationship("Patient", back_populates="guardian")
+    # Guardian.active_patient_id is a second FK to patients; keep this\n    # collection explicitly bound to Patient.guardian_id.\n    patients      = relationship("Patient", back_populates="guardian", foreign_keys="Patient.guardian_id")
 
 
 class Patient(Base):
@@ -56,7 +56,7 @@ class Patient(Base):
     # Fever velocity tracking (for rapid fever detection)
     last_fever_check_time = Column(DateTime, nullable=True)
     last_fever_rate       = Column(Float, nullable=True)  # °C per minute
-    guardian        = relationship("Guardian", back_populates="patients")
+    guardian        = relationship("Guardian", back_populates="patients", foreign_keys=[guardian_id])
     readings        = relationship("TempReading", back_populates="patient")
     fever_events    = relationship("FeverEvent", back_populates="patient")
     devices         = relationship("Device", back_populates="patient")
