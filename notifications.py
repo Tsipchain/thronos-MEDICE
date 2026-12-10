@@ -15,18 +15,18 @@ async def _send_fcm(token: str, title: str, body: str, data: dict = None):
     if not FCM_PROJECT_ID:
         print(f"⚠️  FCM not configured. Would send: {title} - {body}")
         return
-    
+
     try:
         import google.auth
         from google.auth.transport.requests import Request
         from google.oauth2.service_account import Credentials
-        
+
         creds = Credentials.from_service_account_file(FCM_CREDENTIALS_PATH)
         creds.refresh(Request())
-        
+
         url = f"https://fcm.googleapis.com/v1/projects/{FCM_PROJECT_ID}/messages:send"
         headers = {"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"}
-        
+
         message = {
             "message": {
                 "token": token,
@@ -34,7 +34,7 @@ async def _send_fcm(token: str, title: str, body: str, data: dict = None):
                 "data": data or {},
             }
         }
-        
+
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=message, headers=headers) as resp:
                 if resp.status != 200:
