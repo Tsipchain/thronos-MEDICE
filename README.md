@@ -12,7 +12,9 @@ ThronomedICE is a patient and family health-monitoring prototype. This branch pr
 - Native BLE code exists for ThronomedICE, ThermoDOC, and Genial T31. The browser-side connector accepts only the ThronomedICE JSON profile and standard Bluetooth Health Thermometer profile. Hardware interoperability still needs hands-on validation on Android and iOS devices.
 - Preferences can be saved privately on a patient profile. Sharing is scoped by hospital and is separate from patient registration.
 - Consent currently records a typed-name declaration and a digest submission. The name is not identity-verified, the declaration is not a verified electronic signature, and no blockchain-finality observer currently confirms it. Hospital sharing stays disabled until those checks exist.
-- The hospital API router is intentionally not included in the public FastAPI app. The hospital pages are a synthetic demo only. Real nurse accounts, AMKA lookup, fever-to-staff notifications, patient history access, and bed assignment are not live features yet.
+- The hospital API is mounted for staging with separate staff credentials, admin/nurse roles, forced initial-password rotation, audit events, consent-scoped AMKA lookup, temperature-observation alerts, and a MEDICE-local bed list. Real patient access remains fail-closed: a consent must be active, unexpired, scoped, chain-confirmed, and explicitly activated for that hospital.
+- The typed-name declaration is not verified identity or a qualified electronic signature. There is no blockchain-finality observer, so this branch cannot establish a chain-confirmed consent by itself. Do not manually mark a consent confirmed for real patient data.
+- The nurse worklist refreshes while open and can use foreground browser notifications. Background Android/iOS push and hospital-approved HIS/EMR/ADT integration are not configured. Local bed assignments do not constitute an admission or transfer.
 - The React Native app source targets Android and iOS. Installable builds still require the real EAS project ID and Firebase native configuration files, followed by device testing. No signed APK/IPA is included here.
 - Do not use the preview or this branch with real patient information or for clinical decisions.
 
@@ -34,7 +36,10 @@ Set these as Railway service variables; never commit their values:
 |---|---|
 | `DATABASE_URL` | Persistent database for accounts, profiles, readings, billing and consent records |
 | `MEDICE_AUTH_SECRET` | At least 32 bytes of entropy for short-lived patient API bearer tokens |
+| `MEDICE_HOSPITAL_AUTH_SECRET` | At least 32 bytes of entropy for separate, short-lived hospital staff sessions |
 | `MEDICE_PII_HMAC_KEY` | At least 32 bytes of entropy for deterministic, non-reversible health-ID lookup |
+| `MEDICE_TEMPERATURE_OBSERVATION_C` | Non-diagnostic observation threshold in °C; defaults to `38.0` |
+| `FCM_PROJECT_ID`, `FCM_CREDENTIALS_PATH` | Optional server-side Firebase sender settings; a mobile/web push client and device registration are still required |
 | `STRIPE_API_KEY` | Stripe Checkout subscription creation |
 | `STRIPE_WEBHOOK_SECRET` | Signed Stripe webhook verification |
 | `MEDICE_WEB_APP_URL` | HTTPS return URL for Checkout; defaults to `https://medice.thronoschain.org` |
@@ -48,7 +53,8 @@ Changing a secret after storing HMAC health-ID indexes requires a planned key ro
 |---|---|
 | `main.py` | FastAPI setup, startup and public preview routes |
 | `auth.py`, `patient_api.py` | Patient-account authentication, profiles, billing, readings, devices, preferences and consent records |
-| `hospital_api.py` | Restricted hospital API prototype; deliberately not mounted in the public app |
+| `hospital_api.py`, `hospital_auth.py` | Hospital staff login/roles, consent-gated lookup, audit, observation alerts, and local bed workflow |
+| `provision_hospital_staff.py` | CLI to bootstrap an individually verified hospital administrator after institution review |
 | `reseller_api.py` | Device activation-code and reseller routes; code trials apply to one selected adult profile |
 | `blockchain.py` | Thronos chain event and consent-digest client |
 | `frontend/` | Patient web/PWA screens and synthetic hospital preview |
@@ -62,7 +68,9 @@ From `frontend/`, run `npm install` and `npm run dev`. For the API, install `req
 
 ## Hospital collaboration
 
-The public hospital demo uses `DEMO-` identifiers and synthetic readings. Production hospital onboarding remains a ThronosLabs-managed process. Before a real pilot, the system still needs institution and staff identity verification, role-scoped access, a verified consent process for adults and guardians, a chain-finality verifier, audit and retention controls, a nurse workflow, tested alert delivery, hospital-approved bed assignment integration, and the required privacy, security, clinical and regulatory review.
+The public hospital demo uses `DEMO-` identifiers and synthetic readings. The staging worklist is at `/hospital/login`; the API starts under `/hospital/*`. Bootstrap a hospital administrator only after verifying the institution and its representative, using `python provision_hospital_staff.py --hospital-id ID --name NAME --email EMAIL --role admin`. Provisioned staff use individual accounts; admins can add nurses and local MEDICE beds.
+
+Before a real pilot, the system still needs verified hospital onboarding, verified patient/guardian identity and legally reviewed consent, a chain-finality observer, production audit/retention controls, tested push delivery, hospital-approved bed assignment integration, and the required privacy, security, clinical and regulatory review. Keep production hospital credentials and real patient information out of this branch until those controls are in place.
 
 ## Mobile builds
 

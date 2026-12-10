@@ -10,6 +10,7 @@ from models import Base
 from thronos_integration import router as thronos_router
 from reseller_api import router as reseller_router
 from patient_api import router as patient_router
+from hospital_api import router as hospital_router
 from sqlalchemy import create_engine
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
@@ -93,8 +94,15 @@ def _run_sqlite_startup_migrations() -> None:
             ("created_at", "DATETIME"),
         ],
         "hospital_access": [
+            ("patient_id", "INTEGER"),
             ("hospital_id", "INTEGER"),
             ("granted_at", "DATETIME"),
+            ("emr_push_url", "TEXT"),
+            ("is_active", "BOOLEAN DEFAULT 1"),
+            ("revoked_at", "DATETIME"),
+        ],
+        "hospital_staff": [
+            ("password_reset_required", "BOOLEAN DEFAULT 1"),
         ],
     }
 
@@ -206,11 +214,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-# Hospital endpoints stay out of the public preview until hospital identity,
-# guardian-authorized consent, and access revocation are enforced end to end.
+# Hospital endpoints are mounted for staging. Staff authentication, scoped access,
+# and confirmed-consent checks fail closed; no production hospital onboarding is enabled.
 app.include_router(thronos_router)
 app.include_router(reseller_router)
 app.include_router(patient_router)
+app.include_router(hospital_router)
 
 
 def get_db():

@@ -13,8 +13,9 @@ from datetime import date, datetime, time, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth import create_access_token, get_current_guardian, get_db, hash_password, verify_password
@@ -29,8 +30,11 @@ from models import (
     PatientHealthIdentifier,
     PatientPreferences,
     HospitalAccess,
+    HospitalAlert,
+    HospitalStaff,
     TempReading,
 )
+from notifications import send_hospital_observation_alert
 from validators import validate_health_id
 
 router = APIRouter(tags=["patient accounts"])
@@ -457,25 +461,105 @@ def _store_reading(data: ReadingInput, db: Session, guardian: Guardian) -> TempR
     return reading
 
 
+def _stage_hospital_observation(reading: TempReading, db: Session) -> list[str]:
+    """Create a non-diagnostic worklist alert only for live, consented hospital access."""
+    try:
+        threshold = float(os.getenv("MEDICE_TEMPERATURE_OBSERVATION_C", "38.0"))
+    except ValueError:
+        threshold = 38.0
+    if not 25.0 <= threshold <= 45.0:
+        threshold = 38.0
+    if reading.temperature < threshold:
+        return []
+
+    now = datetime.utcnow()
+    consents = db.query(HospitalConsent, HospitalAccess).join(
+        HospitalAccess,
+        (HospitalAccess.hospital_id == HospitalConsent.hospital_id) &
+        (HospitalAccess.patient_id == HospitalConsent.patient_id),
+    ).join(
+        Hospital, Hospital.id == HospitalAccess.hospital_id,
+    ).filter(
+        HospitalConsent.patient_id == reading.patient_id,
+        HospitalConsent.revoked_at.is_(None),
+        HospitalConsent.expires_at > now,
+        HospitalConsent.anchor_status == "confirmed",
+        HospitalAccess.is_active == True,
+        HospitalAccess.revoked_at.is_(None),
+        Hospital.is_active == True,
+    ).all()
+
+    notification_tokens: set[str] = set()
+    for consent, access in consents:
+        try:
+            scopes = set(json.loads(consent.scopes_json))
+        except (TypeError, ValueError):
+            continue
+        if not ({"vitals", "care_summary"} & scopes):
+            continue
+
+        active_key = f"{access.hospital_id}:{reading.patient_id}:{consent.consent_id}"
+        existing = db.query(HospitalAlert.id).filter(
+            HospitalAlert.active_key == active_key,
+            HospitalAlert.status.in_(["open", "acknowledged"]),
+        ).first()
+        if existing:
+            continue
+
+        alert = HospitalAlert(
+            hospital_id=access.hospital_id,
+            patient_id=reading.patient_id,
+            consent_id=consent.consent_id,
+            reading_id=reading.id,
+            alert_type="temperature_observation",
+            value_celsius=reading.temperature,
+            status="open",
+            active_key=active_key,
+        )
+        try:
+            # The unique active key closes the race between simultaneous readings.
+            with db.begin_nested():
+                db.add(alert)
+                db.flush()
+        except IntegrityError:
+            continue
+
+        tokens = db.query(HospitalStaff.fcm_token).filter(
+            HospitalStaff.hospital_id == access.hospital_id,
+            HospitalStaff.is_active == True,
+            HospitalStaff.fcm_token.is_not(None),
+        ).all()
+        notification_tokens.update(token for (token,) in tokens if token)
+
+    return sorted(notification_tokens)
+
+
 @router.post("/readings")
-def create_reading(payload: ReadingInput, guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
+def create_reading(payload: ReadingInput, background_tasks: BackgroundTasks, guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
     reading = _store_reading(payload, db, guardian)
+    notification_tokens = _stage_hospital_observation(reading, db)
     db.commit()
     db.refresh(reading)
+    for token in notification_tokens:
+        background_tasks.add_task(send_hospital_observation_alert, token)
     return {"id": reading.id, "status": "stored", "timestamp": reading.timestamp.isoformat()}
 
 
 @router.post("/readings/bulk")
-def create_readings_bulk(payload: list[ReadingInput] = Body(max_length=100), guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
+def create_readings_bulk(background_tasks: BackgroundTasks, payload: list[ReadingInput] = Body(max_length=100), guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
     if len(payload) > 100:
         raise HTTPException(status_code=413, detail="A batch may contain at most 100 readings.")
     try:
+        notification_tokens: set[str] = set()
         for item in payload:
-            _store_reading(item, db, guardian)
+            reading = _store_reading(item, db, guardian)
+            notification_tokens.update(_stage_hospital_observation(reading, db))
         db.commit()
     except Exception:
         db.rollback()
         raise
+    for token in sorted(notification_tokens):
+        background_tasks.add_task(send_hospital_observation_alert, token)
     return {"processed": len(payload), "status": "stored"}
 
 

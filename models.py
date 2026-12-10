@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Float, String, DateTime, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, Float, String, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.ext.declarative import declarative_base
 from pydantic import BaseModel
@@ -211,6 +211,94 @@ class HospitalAccess(Base):
     emr_push_url     = Column(String, nullable=True)
     is_active        = Column(Boolean, default=True)
     revoked_at       = Column(DateTime, nullable=True)
+
+
+class HospitalStaff(Base):
+    """Individually authenticated hospital staff provisioned after institution review."""
+    __tablename__ = "hospital_staff"
+    __table_args__ = (UniqueConstraint("hospital_id", "email", name="uq_hospital_staff_email"),)
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    name            = Column(String(150), nullable=False)
+    email           = Column(String(254), nullable=False)
+    password_hash   = Column(String(300), nullable=False)
+    role            = Column(String(20), nullable=False, default="nurse")  # admin | nurse
+    fcm_token       = Column(String(4096), nullable=True)
+    is_active       = Column(Boolean, nullable=False, default=True)
+    password_reset_required = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    last_login_at   = Column(DateTime, nullable=True)
+    created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HospitalAlert(Base):
+    """Non-diagnostic observation alert requiring staff review."""
+    __tablename__ = "hospital_alerts"
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    patient_id      = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    consent_id      = Column(String, ForeignKey("hospital_consents.consent_id"), nullable=False)
+    reading_id      = Column(Integer, ForeignKey("temp_readings.id"), nullable=False)
+    alert_type      = Column(String(40), nullable=False, default="temperature_observation")
+    value_celsius   = Column(Float, nullable=False)
+    status          = Column(String(20), nullable=False, default="open")  # open | acknowledged | resolved
+    active_key      = Column(String(100), unique=True, nullable=True)
+    acknowledged_by = Column(Integer, ForeignKey("hospital_staff.id"), nullable=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+    resolved_by     = Column(Integer, ForeignKey("hospital_staff.id"), nullable=True)
+    resolved_at     = Column(DateTime, nullable=True)
+    created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HospitalBed(Base):
+    """Hospital-local bed inventory; not synchronized with an EMR/ADT system."""
+    __tablename__ = "hospital_beds"
+    __table_args__ = (UniqueConstraint("hospital_id", "ward", "bed_code", name="uq_hospital_bed_code"),)
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    ward            = Column(String(100), nullable=False)
+    bed_code        = Column(String(40), nullable=False)
+    is_active       = Column(Boolean, nullable=False, default=True)
+    created_by      = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HospitalBedAssignment(Base):
+    __tablename__ = "hospital_bed_assignments"
+    __table_args__ = (
+        Index(
+            "uq_hospital_assignment_active_bed",
+            "hospital_id", "bed_id",
+            unique=True,
+            sqlite_where=text("released_at IS NULL"),
+            postgresql_where=text("released_at IS NULL"),
+        ),
+        Index(
+            "uq_hospital_assignment_active_patient",
+            "hospital_id", "patient_id",
+            unique=True,
+            sqlite_where=text("released_at IS NULL"),
+            postgresql_where=text("released_at IS NULL"),
+        ),
+    )
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    patient_id      = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    bed_id          = Column(Integer, ForeignKey("hospital_beds.id"), nullable=False, index=True)
+    assigned_by     = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    assigned_at     = Column(DateTime, default=datetime.utcnow, nullable=False)
+    released_by     = Column(Integer, ForeignKey("hospital_staff.id"), nullable=True)
+    released_at     = Column(DateTime, nullable=True)
+
+
+class HospitalAccessAudit(Base):
+    __tablename__ = "hospital_access_audit"
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    staff_id        = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    patient_id      = Column(Integer, ForeignKey("patients.id"), nullable=True, index=True)
+    action          = Column(String(60), nullable=False)
+    scopes_json     = Column(String, nullable=True)
+    created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class Reseller(Base):

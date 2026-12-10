@@ -12,7 +12,10 @@ export default function HospitalCollaborationPage() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-5 py-4">
           <Link href="/" className="font-bold text-slate-900">🏥 ThronomedICE</Link>
-          <Link href="/hospital/demo" className="text-sm font-medium text-cyan-800 hover:text-cyan-950">Συνθετικό demo →</Link>
+          <div className="flex items-center gap-4">
+            <Link href="/hospital/login" className="text-sm font-medium text-slate-700 hover:text-slate-950">Σύνδεση προσωπικού</Link>
+            <Link href="/hospital/demo" className="text-sm font-medium text-cyan-800 hover:text-cyan-950">Συνθετικό demo →</Link>
+          </div>
         </div>
       </header>
 
@@ -54,15 +57,16 @@ export default function HospitalCollaborationPage() {
         <aside className="rounded-2xl border border-amber-300 bg-amber-50 p-6 sm:p-8">
           <h2 className="text-lg font-bold text-amber-950">Τρέχον όριο ετοιμότητας</h2>
           <p className="mt-3 text-sm leading-6 text-amber-950">
-            Η εγγραφή ασθενών είναι σχεδιασμένη ως ανεξάρτητη υπηρεσία. Το νοσοκομειακό
-            περιβάλλον παραμένει προεπισκόπηση: αναζήτηση ΑΜΚΑ, ιστορικό, ειδοποιήσεις
-            βάρδιας και ανάθεση κλίνης δεν συνδέονται ακόμη με πραγματικά μητρώα.
-            Χρειάζονται λογαριασμοί προσωπικού με ρόλους και επιβεβαιωμένη συγκατάθεση
-            πριν ανοίξει πρόσβαση σε δεδομένα.
+            Η εγγραφή ασθενών λειτουργεί ως ανεξάρτητη υπηρεσία. Υπάρχει πλέον ξεχωριστή
+            νοσηλευτική ροή με ατομικούς ρόλους, αναζήτηση, καταγραφή παρατηρήσεων και
+            τοπική λίστα κλινών για ελεγχόμενο staging. Δεν έχει συνδεθεί με πραγματικό
+            μητρώο νοσοκομείου ή σύστημα HIS/EMR/ADT και δεν υπάρχει ακόμη παρατηρητής
+            τελικότητας blockchain για να ενεργοποιεί πραγματικές συγκαταθέσεις.
           </p>
           <p className="mt-3 text-sm font-semibold leading-6 text-amber-950">
-            Προς το παρόν: αξιολόγηση με συνθετικά δεδομένα. Όχι αναζήτηση πραγματικού
-            ΑΜΚΑ, ειδοποιήσεις βάρδιας, ανάθεση κλίνης ή κλινικές αποφάσεις.
+            Προς το παρόν: συνθετικό demo ή staging με λογαριασμούς δοκιμής. Η λίστα
+            ανανεώνεται όσο η οθόνη είναι ανοιχτή· background push, επίσημη ανάθεση
+            κλίνης και κλινικές αποφάσεις δεν υποστηρίζονται.
           </p>
         </aside>
       </section>

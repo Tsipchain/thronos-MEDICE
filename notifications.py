@@ -53,6 +53,16 @@ async def send_fever_alert(token: str, temperature: float):
     )
 
 
+async def send_hospital_observation_alert(token: str):
+    """Send a content-free staff notification; patient data stays behind sign-in."""
+    await _send_fcm(
+        token,
+        title="Νέα ειδοποίηση MEDICE",
+        body="Υπάρχει νέα παρατήρηση για έλεγχο. Συνδεθείτε στο MEDICE.",
+        data={"type": "hospital_observation"},
+    )
+
+
 async def send_high_fever_alert(token: str, temperature: float):
     """High fever alert (≥39.0°C)"""
     await _send_fcm(
