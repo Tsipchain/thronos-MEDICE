@@ -26,6 +26,11 @@ def _secret() -> bytes:
     return value.encode("utf-8")
 
 
+def require_hospital_auth_configuration() -> None:
+    """Fail before recording a hospital login when the session key is absent."""
+    _secret()
+
+
 def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
