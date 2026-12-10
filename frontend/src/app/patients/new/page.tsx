@@ -54,7 +54,7 @@ export default function NewPatientPage() {
         <p className="mb-2 text-sm text-slate-600">Μηνιαίο πρόγραμμα</p><div className="grid grid-cols-2 gap-3">
           <button onClick={() => setPlan('basic')} className={`rounded-xl border p-3 text-left ${plan === 'basic' ? 'border-cyan-700 bg-cyan-50' : 'border-slate-200'}`}><b>Βασικό</b><span className="mt-1 block text-lg font-bold">€10/μήνα</span></button>
           <button onClick={() => setPlan('bp')} className={`rounded-xl border p-3 text-left ${plan === 'bp' ? 'border-cyan-700 bg-cyan-50' : 'border-slate-200'}`}><b>Με πίεση</b><span className="mt-1 block text-lg font-bold">€15/μήνα</span></button>
-        </div></div>)}
+        </div><p className="mt-2 text-xs leading-5 text-slate-500">Η δοκιμή των 7 ημερών είναι μία ανά λογαριασμό. Αν προστεθεί ενήλικο προφίλ όσο διαρκεί, λήγει μαζί με την ίδια δοκιμή· μετά απαιτείται μηνιαία συνδρομή για κάθε ενήλικο.</p></div>)}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <button onClick={save} disabled={busy} className="w-full rounded-xl bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50">{busy ? 'Προσθήκη…' : 'Προσθήκη προφίλ'}</button>
     </div>

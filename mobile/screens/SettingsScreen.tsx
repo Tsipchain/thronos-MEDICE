@@ -86,6 +86,10 @@ export default function SettingsScreen() {
     } finally { setBusy(false); }
   };
 
+  const trialDaysLeft = patient?.billing?.status === "trial" && patient?.billing?.current_period_end
+    ? Math.max(0, Math.ceil((new Date(patient.billing.current_period_end).getTime() - Date.now()) / 86_400_000))
+    : 0;
+
   const sendWifi = async () => {
     if (!ssid.trim()) { Alert.alert("Wi‑Fi", "Συμπλήρωσε το όνομα του δικτύου."); return; }
     setBusy(true);
@@ -104,7 +108,12 @@ export default function SettingsScreen() {
           <Text style={s.strong}>{row.name}{row.id === patient?.id ? "  ✓" : ""}</Text>
           <Text style={s.muted}>{row.billing?.status === "free_minor" ? "Ανήλικος · δωρεάν" : row.subscription === "bp" ? "Ενήλικος · €15/μήνα" : "Ενήλικος · €10/μήνα"}</Text>
         </TouchableOpacity>)}
-        {patient?.billing?.requires_payment && <View style={s.warning}><Text style={s.warningText}>Η συνδρομή ενηλίκου χρειάζεται ενεργοποίηση για να σταλούν μετρήσεις.</Text><Btn title="Μετάβαση στην πληρωμή" onPress={pay} busy={busy} /></View>}
+        {(patient?.billing?.requires_payment || patient?.billing?.status === "trial") && <View style={s.warning}>
+          <Text style={s.warningText}>{patient?.billing?.status === "trial"
+            ? `Δωρεάν δοκιμή: απομένουν ${trialDaysLeft} ημέρες. Πρόσθεσε κάρτα για αυτόματη μηνιαία χρέωση €${patient?.subscription === "bp" ? 15 : 10} μετά τη δοκιμή.`
+            : `Η συνδρομή ενηλίκου χρειάζεται ενεργοποίηση: €${patient?.subscription === "bp" ? 15 : 10} τον μήνα.`}</Text>
+          <Btn title={patient?.billing?.status === "trial" ? "Προσθήκη κάρτας για συνέχεια" : "Μετάβαση στην πληρωμή"} onPress={pay} busy={busy} />
+        </View>}
         <Btn title="Αποσύνδεση" onPress={logout} secondary />
       </Section>
 
@@ -115,6 +124,7 @@ export default function SettingsScreen() {
           <Plan label="Βασικό · €10/μήνα" selected={newPlan === "basic"} onPress={() => setNewPlan("basic")} />
           <Plan label="Με πίεση · €15/μήνα" selected={newPlan === "bp"} onPress={() => setNewPlan("bp")} />
         </View>)}
+        {!!newBirthDate && !under18(newBirthDate) && <Text style={s.muted}>Η δοκιμή των 7 ημερών είναι μία ανά λογαριασμό. Όσα ενήλικα προφίλ προστεθούν στη διάρκειά της ακολουθούν την ίδια ημερομηνία λήξης.</Text>}
         <Btn title="Προσθήκη ασθενή" onPress={addPatient} busy={adding} />
       </Section>
 

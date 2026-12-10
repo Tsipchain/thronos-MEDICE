@@ -126,7 +126,7 @@ function DashboardContent() {
   const bpLevel     = classifyBP(sys, dia, bpOk);
 
   const subLabel = plan?.in_trial
-    ? `🎁 Trial — ${plan.trial_days_left} μέρες απομένουν`
+    ? `🎁 Δοκιμή · απομένουν ${plan.trial_days_left} ημέρες`
     : plan?.subscription === 'bp' ? '💓 Πλήρης (με Πίεση)' : '🌡️ Βασική';
 
   return (
@@ -160,12 +160,14 @@ function DashboardContent() {
           </div>
         )}
 
-        {params.get('billing') === 'cancelled' && <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Η πληρωμή ακυρώθηκε. Το προφίλ παραμένει ανενεργό μέχρι να ολοκληρωθεί συνδρομή.</div>}
-        {plan?.billing?.requires_payment && <div className="mb-6 rounded-2xl border border-cyan-300 bg-cyan-50 p-5">
-          <h2 className="font-bold text-cyan-950">Ενεργοποίηση συνδρομής ενηλίκου</h2>
-          <p className="mt-1 text-sm text-cyan-900">{plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα · {plan.billing.plan === 'bp' ? 'με μετρήσεις πίεσης' : 'βασικό πρόγραμμα'}. Οι μετρήσεις και οι συσκευές θα ενεργοποιηθούν μετά την επιβεβαίωση πληρωμής.</p>
+        {params.get('billing') === 'cancelled' && <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{plan?.billing?.status === 'trial' ? 'Η διαδικασία πληρωμής ακυρώθηκε. Η δωρεάν δοκιμή σου παραμένει ενεργή μέχρι την ημερομηνία λήξης.' : 'Η πληρωμή ακυρώθηκε. Το προφίλ παραμένει ανενεργό μέχρι να ολοκληρωθεί η συνδρομή.'}</div>}
+        {(plan?.billing?.requires_payment || plan?.billing?.status === 'trial') && <div className="mb-6 rounded-2xl border border-cyan-300 bg-cyan-50 p-5">
+          <h2 className="font-bold text-cyan-950">{plan.billing.status === 'trial' ? 'Δωρεάν δοκιμή ενηλίκου' : 'Ενεργοποίηση συνδρομής ενηλίκου'}</h2>
+          <p className="mt-1 text-sm text-cyan-900">{plan.billing.status === 'trial'
+            ? `Απομένουν ${plan.trial_days_left} ημέρες. Πρόσθεσε κάρτα για να συνεχιστεί αυτόματα η συνδρομή με ${plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα μετά τη δοκιμή.`
+            : `${plan.billing.plan === 'bp' ? '€15' : '€10'} τον μήνα · ${plan.billing.plan === 'bp' ? 'με μετρήσεις πίεσης' : 'βασικό πρόγραμμα'}. Οι μετρήσεις και οι συσκευές θα ενεργοποιηθούν μετά την επιβεβαίωση πληρωμής.`}</p>
           {checkoutError && <p role="alert" className="mt-2 text-sm text-red-700">{checkoutError}</p>}
-          <button onClick={startCheckout} disabled={checkoutBusy} className="mt-3 rounded-lg bg-cyan-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{checkoutBusy ? 'Μετάβαση στην πληρωμή…' : 'Ενεργοποίηση πληρωμής'}</button>
+          <button onClick={startCheckout} disabled={checkoutBusy} className="mt-3 rounded-lg bg-cyan-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{checkoutBusy ? 'Μετάβαση στην πληρωμή…' : plan.billing.status === 'trial' ? 'Προσθήκη κάρτας για συνέχεια' : 'Ενεργοποίηση πληρωμής'}</button>
         </div>}
 
         <div className="flex items-center justify-between mb-6">
