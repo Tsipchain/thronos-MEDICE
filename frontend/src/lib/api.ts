@@ -32,6 +32,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     if (response.status === 404 && ['/register', '/login'].includes(path.replace(/^\/+/, ''))) {
       message = 'Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη.';
     }
+    if (response.status === 503 && ['/register', '/login'].includes(path.replace(/^\/+/, ''))) {
+      message = 'Η υπηρεσία σύνδεσης δεν έχει ρυθμιστεί ακόμη. Δεν δημιουργήθηκε λογαριασμός· δοκίμασε ξανά αργότερα.';
+    }
     const error = new Error(message) as Error & { status?: number; code?: string };
     error.status = response.status;
     error.code = apiError?.detail?.code;
