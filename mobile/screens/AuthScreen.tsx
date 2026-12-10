@@ -50,7 +50,10 @@ export default function AuthScreen() {
         patient: { name: patientName.trim(), birth_date: birthDate, subscription: under18(birthDate) ? "basic" : plan, country: "GR" },
       });
     } catch (reason: any) {
-      setError(reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
+      const status = reason?.response?.status;
+      setError(status === 404
+        ? "Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη."
+        : reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
     } finally { setLoading(false); }
   };
 
