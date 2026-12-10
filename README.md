@@ -70,6 +70,8 @@ From `frontend/`, run `npm install` and `npm run dev`. For the API, install `req
 
 The public hospital demo uses `DEMO-` identifiers and synthetic readings. The staging worklist is at `/hospital/login`; the API starts under `/hospital/*`. Bootstrap a hospital administrator only after verifying the institution and its representative, using `python provision_hospital_staff.py --hospital-id ID --name NAME --email EMAIL --role admin`. Provisioned staff use individual accounts; admins can add nurses and local MEDICE beds.
 
+See [`docs/HOSPITAL_NODE_PARTICIPATION.md`](docs/HOSPITAL_NODE_PARTICIPATION.md) for the planned patient-at-home, contracted-hospital, and on-premises Thronos node boundary. A hospital node starts read-only and receives no patient data. Automatic node rewards are not currently implemented in the live block path.
+
 Before a real pilot, the system still needs verified hospital onboarding, verified patient/guardian identity and legally reviewed consent, a chain-finality observer, production audit/retention controls, tested push delivery, hospital-approved bed assignment integration, and the required privacy, security, clinical and regulatory review. Keep production hospital credentials and real patient information out of this branch until those controls are in place.
 
 ## Mobile builds
