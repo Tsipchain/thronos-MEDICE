@@ -45,6 +45,7 @@ export default function AuthScreen() {
       if (password.length < 12) throw new Error("Ο κωδικός πρέπει να έχει τουλάχιστον 12 χαρακτήρες.");
       if (password !== confirmPassword) throw new Error("Οι κωδικοί δεν ταιριάζουν.");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Η ημερομηνία πρέπει να είναι YYYY-MM-DD.");
+      if (under18(birthDate)) throw new Error("Ο ανήλικος δεν δημιουργεί μόνος του λογαριασμό. Ο γονέας ή κηδεμόνας εγγράφεται πρώτα ως ενήλικος και προσθέτει μετά το παιδί δωρεάν.");
       await registerAccount({
         guardian: { name: guardianName.trim(), email: email.trim(), password },
         patient: { name: patientName.trim(), birth_date: birthDate, subscription: under18(birthDate) ? "basic" : plan, country: "GR" },
@@ -61,18 +62,21 @@ export default function AuthScreen() {
 
   return <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
     <Text style={s.brand}>🏥 ThronomedICE</Text>
-    <Text style={s.title}>{mode === "login" ? "Σύνδεση" : "Εγγραφή ασθενή"}</Text>
-    <Text style={s.muted}>Ο λογαριασμός λειτουργεί ανεξάρτητα από νοσοκομείο.</Text>
-    {mode === "register" && <Field label="Ονοματεπώνυμο κηδεμόνα / κατόχου"><TextInput style={s.input} value={guardianName} onChangeText={setGuardianName} autoComplete="name" /></Field>}
+    <Text style={s.title}>{mode === "login" ? "Σύνδεση" : "Εγγραφή ενηλίκου"}</Text>
+    <Text style={s.muted}>{mode === "register" ? "Ο ενήλικος εγγράφεται πρώτα με το δικό του προφίλ. Μετά προσθέτει παιδιά δωρεάν ή άλλα ενήλικα προφίλ με μηνιαία χρέωση." : "Ο λογαριασμός λειτουργεί ανεξάρτητα από νοσοκομείο."}</Text>
+    {mode === "register" && <Field label="Ονοματεπώνυμο ενήλικου κατόχου"><TextInput style={s.input} value={guardianName} onChangeText={setGuardianName} autoComplete="name" /></Field>}
     <Field label="Email"><TextInput style={s.input} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" /></Field>
     <Field label={mode === "register" ? "Κωδικός (12 χαρακτήρες ή περισσότερο)" : "Κωδικός"}><TextInput style={s.input} value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoComplete={mode === "register" ? "new-password" : "current-password"} /></Field>
     {mode === "register" && <>
       <Field label="Επιβεβαίωση κωδικού"><TextInput style={s.input} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoCapitalize="none" /></Field>
-      <Field label="Ονοματεπώνυμο πρώτου ασθενή"><TextInput style={s.input} value={patientName} onChangeText={setPatientName} /></Field>
+      <Field label="Ονοματεπώνυμο πρώτου προφίλ (ενήλικος) "><TextInput style={s.input} value={patientName} onChangeText={setPatientName} /></Field>
       <Field label="Ημερομηνία γέννησης (YYYY-MM-DD)"><TextInput style={s.input} value={birthDate} onChangeText={setBirthDate} placeholder="2015-06-15" keyboardType="numbers-and-punctuation" /></Field>
-      {!!birthDate && (under18(birthDate) ? <Text style={s.free}>Ανήλικος ασθενής · δωρεάν. Η νοσοκομειακή συγκατάθεση θα δίνεται από τον κηδεμόνα.</Text> : <View style={s.plans}>
-        <TouchableOpacity onPress={() => setPlan("basic")} style={[s.plan, plan === "basic" && s.selected]}><Text style={s.patientName}>Βασικό · €10/μήνα</Text></TouchableOpacity>
-        <TouchableOpacity onPress={() => setPlan("bp")} style={[s.plan, plan === "bp" && s.selected]}><Text style={s.patientName}>Με πίεση · €15/μήνα</Text></TouchableOpacity>
+      {!!birthDate && (under18(birthDate) ? <Text style={s.free}>Για παιδί, πρώτα συνδέεται ο γονέας ή κηδεμόνας και μετά το προσθέτει δωρεάν από τις Ρυθμίσεις.</Text> : <View>
+        <View style={s.plans}>
+          <TouchableOpacity onPress={() => setPlan("basic")} style={[s.plan, plan === "basic" && s.selected]}><Text style={s.patientName}>Βασικό · €10/μήνα</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => setPlan("bp")} style={[s.plan, plan === "bp" && s.selected]}><Text style={s.patientName}>Με πίεση · €15/μήνα</Text></TouchableOpacity>
+        </View>
+        <Text style={s.muted}>Δωρεάν δοκιμή 7 ημερών ανά λογαριασμό. Πρόσθεσε κάρτα στον πίνακα ελέγχου για αυτόματη μηνιαία χρέωση μετά τη δοκιμή.</Text>
       </View>)}
     </>}
     {!!error && <Text style={s.error}>{error}</Text>}
