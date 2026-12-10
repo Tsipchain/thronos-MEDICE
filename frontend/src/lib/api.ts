@@ -121,6 +121,37 @@ export const postReading = (data: {
   timestamp?: string;
 }) => req<any>('/readings', { method: 'POST', body: JSON.stringify({ ...data, patient_id: Number(data.patient_id) }) });
 
+/**
+ * Local-only demo. It does not call the API, create a patient record, or store readings.
+ * These simple display bands are for checking the demo UI; they are not clinical advice.
+ */
+export const simulate = async (input: {
+  temperature: number;
+  spo2?: number;
+  bpm?: number;
+  systolic?: number;
+  diastolic?: number;
+}) => {
+  const { temperature, spo2, bpm, systolic, diastolic } = input;
+  const hasBp = systolic !== undefined && diastolic !== undefined;
+  const bpLevel = !hasBp
+    ? 'unknown'
+    : systolic! > 180 || diastolic! > 120 ? 'crisis'
+    : systolic! >= 140 || diastolic! >= 90 ? 'high_stage2'
+    : systolic! >= 130 || diastolic! >= 80 ? 'high_stage1'
+    : systolic! < 90 || diastolic! < 60 ? 'low'
+    : systolic! >= 120 ? 'elevated'
+    : 'normal';
+
+  return {
+    simulation_only: true,
+    fever_level: temperature >= 39 ? 'high_fever' : temperature >= 38 ? 'fever' : 'normal',
+    spo2_level: spo2 === undefined ? 'unknown' : spo2 < 90 ? 'critical' : spo2 < 94 ? 'low' : 'normal',
+    hr_level: bpm === undefined ? 'unknown' : bpm < 60 ? 'bradycardia' : bpm > 130 ? 'tachycardia' : 'normal',
+    bp_level: bpLevel,
+  };
+};
+
 export const registerDevice = (data: {
   patient_id: number;
   device_id: string;

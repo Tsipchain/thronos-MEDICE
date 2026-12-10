@@ -55,7 +55,7 @@ export default function AuthScreen() {
         ? "Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη."
         : status === 503
           ? "Η υπηρεσία σύνδεσης δεν έχει ρυθμιστεί ακόμη. Δεν δημιουργήθηκε λογαριασμός· δοκίμασε ξανά αργότερα."
-          : reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
+        : reason?.response?.data?.detail || reason?.message || "Δεν ολοκληρώθηκε η ενέργεια.");
     } finally { setLoading(false); }
   };
 

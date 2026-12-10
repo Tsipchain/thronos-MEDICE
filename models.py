@@ -251,6 +251,22 @@ class HospitalAlert(Base):
     created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class HospitalAlertDelivery(Base):
+    """Per-staff notification attempt; provider acceptance is not handset delivery."""
+    __tablename__ = "hospital_alert_deliveries"
+    __table_args__ = (UniqueConstraint("alert_id", "staff_id", name="uq_hospital_alert_staff_delivery"),)
+    id                       = Column(Integer, primary_key=True)
+    alert_id                 = Column(Integer, ForeignKey("hospital_alerts.id"), nullable=False, index=True)
+    hospital_id              = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    staff_id                 = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    token_sha256             = Column(String(64), nullable=True)
+    status                   = Column(String(30), nullable=False)  # not_registered | queued | provider_accepted | not_configured | failed
+    queued_at                = Column(DateTime, nullable=False, default=datetime.utcnow)
+    attempted_at             = Column(DateTime, nullable=True)
+    provider_accepted_at     = Column(DateTime, nullable=True)
+    error_code               = Column(String(40), nullable=True)
+
+
 class HospitalBed(Base):
     """Hospital-local bed inventory; not synchronized with an EMR/ADT system."""
     __tablename__ = "hospital_beds"
@@ -301,6 +317,79 @@ class HospitalAccessAudit(Base):
     action          = Column(String(60), nullable=False)
     scopes_json     = Column(String, nullable=True)
     created_at      = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HospitalShift(Base):
+    """Hospital-local staff shift; records responsibility without making a clinical claim."""
+    __tablename__ = "hospital_shifts"
+    __table_args__ = (
+        Index(
+            "uq_hospital_shift_active_staff",
+            "hospital_id", "responsible_staff_id",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+    id                    = Column(Integer, primary_key=True)
+    hospital_id           = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    responsible_staff_id  = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    created_by             = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    started_at             = Column(DateTime, nullable=False, default=datetime.utcnow)
+    ended_at               = Column(DateTime, nullable=True)
+    status                 = Column(String(20), nullable=False, default="active")  # active | closed
+    created_at             = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class HospitalShiftAssignment(Base):
+    """Patient responsibility assignment during one shift, revocable by release."""
+    __tablename__ = "hospital_shift_assignments"
+    __table_args__ = (
+        Index(
+            "uq_hospital_shift_assignment_active_patient",
+            "hospital_id", "patient_id",
+            unique=True,
+            sqlite_where=text("released_at IS NULL"),
+            postgresql_where=text("released_at IS NULL"),
+        ),
+    )
+    id              = Column(Integer, primary_key=True)
+    hospital_id     = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    shift_id        = Column(Integer, ForeignKey("hospital_shifts.id"), nullable=False, index=True)
+    patient_id      = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    assigned_by     = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    assigned_at     = Column(DateTime, nullable=False, default=datetime.utcnow)
+    released_by     = Column(Integer, ForeignKey("hospital_staff.id"), nullable=True)
+    released_at     = Column(DateTime, nullable=True)
+
+
+class HospitalShiftEvent(Base):
+    """Append-only shift event; free-text details are encrypted before persistence."""
+    __tablename__ = "hospital_shift_events"
+    id                 = Column(Integer, primary_key=True)
+    hospital_id        = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    shift_id           = Column(Integer, ForeignKey("hospital_shifts.id"), nullable=False, index=True)
+    staff_id           = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    patient_id         = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    event_type         = Column(String(40), nullable=False)
+    related_reading_id = Column(Integer, ForeignKey("temp_readings.id"), nullable=True)
+    occurred_at        = Column(DateTime, nullable=False)
+    recorded_at        = Column(DateTime, nullable=False, default=datetime.utcnow)
+    details_ciphertext = Column(String, nullable=True)
+
+
+class HospitalClinicalRecord(Base):
+    """Append-only hospital record entry; the clinical payload is encrypted at rest."""
+    __tablename__ = "hospital_clinical_records"
+    id                 = Column(Integer, primary_key=True)
+    hospital_id        = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    patient_id         = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
+    created_by         = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    shift_id           = Column(Integer, ForeignKey("hospital_shifts.id"), nullable=True)
+    record_type        = Column(String(40), nullable=False)
+    occurred_at        = Column(DateTime, nullable=False)
+    recorded_at        = Column(DateTime, nullable=False, default=datetime.utcnow)
+    content_ciphertext = Column(String, nullable=False)
 
 
 class Reseller(Base):

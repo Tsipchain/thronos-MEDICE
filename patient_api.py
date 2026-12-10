@@ -31,6 +31,7 @@ from models import (
     PatientPreferences,
     HospitalAccess,
     HospitalAlert,
+    HospitalAlertDelivery,
     HospitalStaff,
     TempReading,
 )
@@ -105,7 +106,7 @@ class ConsentInput(BaseModel):
     consenting_role: str
     signer_name: str = Field(min_length=2, max_length=150)
     confirmation: bool
-    scopes: list[str] = Field(min_length=1, max_length=5)
+    scopes: list[str] = Field(min_length=1, max_length=6)
     validity_days: int = Field(default=90, ge=1, le=365)
 
 
@@ -467,7 +468,7 @@ def _store_reading(data: ReadingInput, db: Session, guardian: Guardian) -> TempR
     return reading
 
 
-def _stage_hospital_observation(reading: TempReading, db: Session) -> list[str]:
+def _stage_hospital_observation(reading: TempReading, db: Session) -> list[tuple[int, int, str]]:
     """Create a non-diagnostic worklist alert only for live, consented hospital access."""
     try:
         threshold = float(os.getenv("MEDICE_TEMPERATURE_OBSERVATION_C", "38.0"))
@@ -495,7 +496,7 @@ def _stage_hospital_observation(reading: TempReading, db: Session) -> list[str]:
         Hospital.is_active == True,
     ).all()
 
-    notification_tokens: set[str] = set()
+    notification_jobs: list[tuple[int, int, str]] = []
     for consent, access in consents:
         try:
             scopes = set(json.loads(consent.scopes_json))
@@ -530,24 +531,69 @@ def _stage_hospital_observation(reading: TempReading, db: Session) -> list[str]:
         except IntegrityError:
             continue
 
-        tokens = db.query(HospitalStaff.fcm_token).filter(
+        staff_rows = db.query(HospitalStaff.id, HospitalStaff.fcm_token).filter(
             HospitalStaff.hospital_id == access.hospital_id,
             HospitalStaff.is_active == True,
-            HospitalStaff.fcm_token.is_not(None),
         ).all()
-        notification_tokens.update(token for (token,) in tokens if token)
+        for staff_id, token in staff_rows:
+            db.add(HospitalAlertDelivery(
+                alert_id=alert.id,
+                hospital_id=access.hospital_id,
+                staff_id=staff_id,
+                token_sha256=hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None,
+                status="queued" if token else "not_registered",
+            ))
+            if token:
+                notification_jobs.append((alert.id, staff_id, token))
 
-    return sorted(notification_tokens)
+    return notification_jobs
+
+
+async def _send_and_record_hospital_observation(alert_id: int, staff_id: int, token: str) -> None:
+    """Record FCM provider acceptance without retaining the device token or claiming handset delivery."""
+    db_generator = get_db()
+    db = next(db_generator)
+    try:
+        delivery = db.query(HospitalAlertDelivery).filter(
+            HospitalAlertDelivery.alert_id == alert_id,
+            HospitalAlertDelivery.staff_id == staff_id,
+        ).first()
+        if not delivery:
+            return
+        delivery.attempted_at = datetime.utcnow()
+        db.commit()
+        result = await send_hospital_observation_alert(token)
+        status = result.get("status") if isinstance(result, dict) else "failed"
+        delivery.status = status if status in {"provider_accepted", "not_configured", "failed"} else "failed"
+        delivery.error_code = result.get("error_code") if isinstance(result, dict) else "provider_error"
+        if delivery.status == "provider_accepted":
+            delivery.provider_accepted_at = datetime.utcnow()
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            delivery = db.query(HospitalAlertDelivery).filter(
+                HospitalAlertDelivery.alert_id == alert_id,
+                HospitalAlertDelivery.staff_id == staff_id,
+            ).first()
+            if delivery:
+                delivery.status = "failed"
+                delivery.error_code = "delivery_recording_error"
+                db.commit()
+        except Exception:
+            db.rollback()
+    finally:
+        db_generator.close()
 
 
 @router.post("/readings")
 def create_reading(payload: ReadingInput, background_tasks: BackgroundTasks, guardian: Guardian = Depends(get_current_guardian), db: Session = Depends(get_db)):
     reading = _store_reading(payload, db, guardian)
-    notification_tokens = _stage_hospital_observation(reading, db)
+    notification_jobs = _stage_hospital_observation(reading, db)
     db.commit()
     db.refresh(reading)
-    for token in notification_tokens:
-        background_tasks.add_task(send_hospital_observation_alert, token)
+    for alert_id, staff_id, token in notification_jobs:
+        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id, token)
     return {"id": reading.id, "status": "stored", "timestamp": reading.timestamp.isoformat()}
 
 
@@ -556,16 +602,16 @@ def create_readings_bulk(background_tasks: BackgroundTasks, payload: list[Readin
     if len(payload) > 100:
         raise HTTPException(status_code=413, detail="A batch may contain at most 100 readings.")
     try:
-        notification_tokens: set[str] = set()
+        notification_jobs: list[tuple[int, int, str]] = []
         for item in payload:
             reading = _store_reading(item, db, guardian)
-            notification_tokens.update(_stage_hospital_observation(reading, db))
+            notification_jobs.extend(_stage_hospital_observation(reading, db))
         db.commit()
     except Exception:
         db.rollback()
         raise
-    for token in sorted(notification_tokens):
-        background_tasks.add_task(send_hospital_observation_alert, token)
+    for alert_id, staff_id, token in notification_jobs:
+        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id, token)
     return {"processed": len(payload), "status": "stored"}
 
 
@@ -833,7 +879,7 @@ async def create_hospital_consent(patient_id: int, payload: ConsentInput, guardi
     expected_signer_name = guardian.name if minor else patient.name
     if payload.signer_name.strip().casefold() != expected_signer_name.strip().casefold():
         raise HTTPException(status_code=403, detail="The typed name must match the patient or guardian profile.")
-    allowed_scopes = {"care_summary", "vitals", "preferences", "fever_history"}
+    allowed_scopes = {"care_summary", "vitals", "preferences", "fever_history", "clinical_records"}
     scopes = sorted(set(payload.scopes))
     if not scopes or any(scope not in allowed_scopes for scope in scopes):
         raise HTTPException(status_code=400, detail="One or more requested consent scopes are not supported.")

@@ -11,6 +11,7 @@ const choices = [
   ['vitals', 'Μετρήσεις ζωτικών σημείων'],
   ['fever_history', 'Ιστορικό πυρετού'],
   ['preferences', 'Προτιμήσεις και ανάγκες υποστήριξης'],
+  ['clinical_records', 'Κλινικός φάκελος (διαγνώσεις, αγωγή, εξετάσεις και σημειώσεις)'],
 ];
 
 function under18(value: string) {
@@ -94,7 +95,7 @@ export default function ConsentPage() {
 
       <label className="block text-sm font-medium text-slate-700">Ονοματεπώνυμο ασθενή ή κηδεμόνα<input value={signer} onChange={e => setSigner(e.target.value)} autoComplete="name" className={inputClass} /></label>
       <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 text-sm leading-6 text-slate-700"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} className="mt-1" /><span>Καταχωρίζω τη δήλωση για τα πεδία που επέλεξα και κατανοώ ότι μπορώ να ζητήσω ανάκληση.</span></label>
-      <p className="text-xs leading-5 text-slate-500">Το όνομα και το checkbox καταγράφουν τη δήλωση, αλλά δεν επαληθεύουν ταυτότητα ούτε αποτελούν ηλεκτρονική υπογραφή. Αποστέλλεται μόνο κρυπτογραφικό αποτύπωμα στην αλυσίδα. Δεν γίνεται κοινοποίηση δεδομένων πριν ολοκληρωθούν ανεξάρτητη επαλήθευση ταυτότητας και επιβεβαίωση blockchain.</p>
+      <p className="text-xs leading-5 text-slate-500">Το όνομα και το checkbox καταγράφουν τη δήλωση, αλλά δεν επαληθεύουν ταυτότητα ούτε αποτελούν ηλεκτρονική υπογραφή. Αποστέλλεται μόνο κρυπτογραφικό αποτύπωμα στην αλυσίδα. Δεν γίνεται κοινοποίηση δεδομένων πριν ολοκληρωθούν ανεξάρτητη επαλήθευση ταυτότητας και επιβεβαίωση blockchain. Ο κλινικός φάκελος είναι ξεχωριστή συγκατάθεση και απαιτείται ενεργό κλειδί κρυπτογράφησης στην υπηρεσία.</p>
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {result ? <div role="status" className="rounded-xl border border-cyan-200 bg-cyan-50 p-4 text-sm text-cyan-950"><strong>Η δήλωση καταγράφηκε ως εκκρεμής.</strong><p className="mt-1">Κατάσταση blockchain: {result.anchor_status}. Πρόσβαση νοσοκομείου: δεν ενεργοποιήθηκε.</p>{result.anchor_tx_id && <p className="mt-1 break-all font-mono text-xs">Αναφορά: {result.anchor_tx_id}</p>}</div> : <button onClick={submit} disabled={busy || !confirmed || !hospitalId || scopes.length === 0} className="w-full rounded-xl bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50">{busy ? 'Καταχώριση…' : 'Καταχώριση δήλωσης'}</button>}
     </div>

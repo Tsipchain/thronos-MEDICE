@@ -6,12 +6,14 @@ import hashlib
 import hmac
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from cryptography.fernet import Fernet, InvalidToken
 
 from auth import get_db, hash_password, verify_password
 from hospital_auth import (
@@ -27,10 +29,15 @@ from models import (
     HospitalAccess,
     HospitalAccessAudit,
     HospitalAlert,
+    HospitalAlertDelivery,
     HospitalBed,
     HospitalBedAssignment,
     HospitalConsent,
     HospitalStaff,
+    HospitalShift,
+    HospitalShiftAssignment,
+    HospitalShiftEvent,
+    HospitalClinicalRecord,
     Patient,
     PatientHealthIdentifier,
     PatientPreferences,
@@ -114,6 +121,33 @@ class BedAssignmentInput(BaseModel):
     bed_id: int = Field(gt=0)
 
 
+class ShiftInput(BaseModel):
+    responsible_staff_id: int | None = Field(default=None, gt=0)
+
+
+class ShiftEventInput(BaseModel):
+    patient_id: int = Field(gt=0)
+    event_type: Literal["measurement_reviewed", "intervention", "handover_note"]
+    related_reading_id: int | None = Field(default=None, gt=0)
+    occurred_at: datetime | None = None
+    details: str | None = Field(default=None, max_length=1000)
+
+
+class ClinicalRecordInput(BaseModel):
+    patient_id: int = Field(gt=0)
+    record_type: Literal[
+        "admission", "diagnosis", "infection", "medication_order",
+        "medication_administration", "lab_result", "diagnostic_result",
+        "medical_note", "nursing_note", "measurement_observation",
+    ]
+    occurred_at: datetime | None = None
+    content: dict[str, Any]
+
+
+class ShiftReleaseInput(BaseModel):
+    patient_id: int = Field(gt=0)
+
+
 def _hospital(db: Session, staff: HospitalStaff) -> Hospital:
     hospital = db.query(Hospital).filter(Hospital.id == staff.hospital_id, Hospital.is_active == True).first()
     if not hospital:
@@ -146,7 +180,7 @@ def _scopes(consent: HospitalConsent) -> set[str]:
         scopes = set(json.loads(consent.scopes_json))
     except Exception:
         return set()
-    return scopes & {"care_summary", "vitals", "fever_history", "preferences"}
+    return scopes & {"care_summary", "vitals", "fever_history", "preferences", "clinical_records"}
 
 
 def _require_patient_access(db: Session, staff: HospitalStaff, patient_id: int, required: set[str] | None = None) -> tuple[Patient, HospitalConsent, set[str]]:
@@ -160,7 +194,8 @@ def _require_patient_access(db: Session, staff: HospitalStaff, patient_id: int, 
     if not access or not consent:
         raise HTTPException(403, "No active, chain-confirmed consent is available for this patient.")
     scopes = _scopes(consent)
-    if required and not (required <= scopes or "care_summary" in scopes):
+    has_required_scope = required <= scopes if required and "clinical_records" not in required else bool(required and "clinical_records" in scopes)
+    if required and not (has_required_scope or ("clinical_records" not in required and "care_summary" in scopes)):
         raise HTTPException(403, "The active patient consent does not include this information.")
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
@@ -222,8 +257,8 @@ def provision_staff(
     admin: HospitalStaff = Depends(require_hospital_admin),
     db: Session = Depends(get_db),
 ):
-    if payload.role not in {"admin", "nurse"}:
-        raise HTTPException(400, "Role must be admin or nurse.")
+    if payload.role not in {"admin", "nurse", "doctor"}:
+        raise HTTPException(400, "Role must be admin, nurse, or doctor.")
     email = str(payload.email).strip().lower()
     if db.query(HospitalStaff.id).filter(HospitalStaff.hospital_id == admin.hospital_id, HospitalStaff.email == email).first():
         raise HTTPException(409, "A staff account with that email already exists for this hospital.")
@@ -410,6 +445,7 @@ def lookup_by_health_id(
             TempReading.timestamp.desc()
         ).limit(100).all()
         result["reading_history"] = [{
+            "id": reading.id,
             "temperature": reading.temperature,
             "spo2": reading.spo2 if reading.spo2_valid else None,
             "bpm": reading.bpm if reading.bpm_valid else None,
@@ -464,6 +500,37 @@ def lookup_by_health_id(
     return result
 
 
+@router.get("/patients/{patient_id}/summary")
+def get_patient_hospital_summary(
+    patient_id: int,
+    staff: HospitalStaff = Depends(get_current_hospital_staff),
+    db: Session = Depends(get_db),
+):
+    patient, consent, scopes = _require_patient_access(db, staff, patient_id)
+    result: dict[str, Any] = {
+        "patient_id": patient.id,
+        "name": patient.name,
+        "birth_date": patient.birth_date.date().isoformat() if patient.birth_date else None,
+        "consent_expires_at": consent.expires_at.isoformat(),
+        "allowed_scopes": sorted(scopes),
+    }
+    if "vitals" in scopes or "care_summary" in scopes:
+        readings = db.query(TempReading).filter(TempReading.patient_id == patient.id).order_by(
+            TempReading.timestamp.desc()
+        ).limit(100).all()
+        result["reading_history"] = [{
+            "id": reading.id, "temperature": reading.temperature,
+            "spo2": reading.spo2 if reading.spo2_valid else None,
+            "bpm": reading.bpm if reading.bpm_valid else None,
+            "systolic": reading.systolic if reading.bp_valid else None,
+            "diastolic": reading.diastolic if reading.bp_valid else None,
+            "timestamp": reading.timestamp.isoformat() if reading.timestamp else None,
+        } for reading in readings]
+    _audit(db, staff, patient.id, "patient_summary_viewed", scopes)
+    db.commit()
+    return result
+
+
 @router.get("/alerts")
 def list_alerts(staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db)):
     rows = db.query(HospitalAlert, Patient.name, HospitalConsent.scopes_json).join(
@@ -493,16 +560,30 @@ def list_alerts(staff: HospitalStaff = Depends(get_current_hospital_staff), db: 
             visible_rows.append((alert, patient_name))
     _audit(db, staff, None, "alert_list_viewed")
     db.commit()
-    return [{
-        "id": alert.id,
-        "patient_id": alert.patient_id,
-        "patient_name": patient_name,
-        "type": alert.alert_type,
-        "value_celsius": alert.value_celsius,
-        "status": alert.status,
-        "created_at": alert.created_at.isoformat(),
-        "acknowledged_at": alert.acknowledged_at.isoformat() if alert.acknowledged_at else None,
-    } for alert, patient_name in visible_rows]
+    result = []
+    for alert, patient_name in visible_rows:
+        delivery = db.query(HospitalAlertDelivery).filter(
+            HospitalAlertDelivery.alert_id == alert.id,
+            HospitalAlertDelivery.staff_id == staff.id,
+        ).first()
+        result.append({
+            "id": alert.id,
+            "patient_id": alert.patient_id,
+            "patient_name": patient_name,
+            "type": alert.alert_type,
+            "value_celsius": alert.value_celsius,
+            "status": alert.status,
+            "created_at": alert.created_at.isoformat(),
+            "acknowledged_at": alert.acknowledged_at.isoformat() if alert.acknowledged_at else None,
+            "acknowledged_by": alert.acknowledged_by,
+            "resolved_at": alert.resolved_at.isoformat() if alert.resolved_at else None,
+            "resolved_by": alert.resolved_by,
+            "notification_status": delivery.status if delivery else "not_queued",
+            "notification_attempted_at": delivery.attempted_at.isoformat() if delivery and delivery.attempted_at else None,
+            "notification_provider_accepted_at": delivery.provider_accepted_at.isoformat() if delivery and delivery.provider_accepted_at else None,
+            "notification_error_code": delivery.error_code if delivery else None,
+        })
+    return result
 
 
 @router.post("/alerts/{alert_id}/acknowledge")
@@ -517,6 +598,7 @@ def acknowledge_alert(alert_id: int, staff: HospitalStaff = Depends(get_current_
         alert.status = "acknowledged"
         alert.acknowledged_by = staff.id
         alert.acknowledged_at = datetime.utcnow()
+        _log_alert_in_active_shift(db, staff, alert, "alert_acknowledged", alert.acknowledged_at)
     _audit(db, staff, alert.patient_id, "temperature_alert_acknowledged", {"vitals"})
     db.commit()
     return {"status": alert.status, "alert_id": alert.id}
@@ -533,6 +615,7 @@ def resolve_alert(alert_id: int, staff: HospitalStaff = Depends(get_current_hosp
         alert.resolved_by = staff.id
         alert.resolved_at = datetime.utcnow()
         alert.active_key = None
+        _log_alert_in_active_shift(db, staff, alert, "alert_resolved", alert.resolved_at)
     _audit(db, staff, alert.patient_id, "temperature_alert_resolved", {"vitals"})
     db.commit()
     return {"status": alert.status, "alert_id": alert.id}
@@ -664,6 +747,399 @@ def release_bed_by_inventory(
     _audit(db, staff, assignment.patient_id, "bed_assignment_released_by_inventory")
     db.commit()
     return {"status": "released", "bed_id": bed.id}
+
+
+def _clinical_fernet() -> Fernet:
+    key = os.getenv("MEDICE_CLINICAL_RECORD_KEY", "").encode("ascii", errors="ignore")
+    try:
+        return Fernet(key)
+    except Exception as exc:
+        raise HTTPException(503, "Hospital clinical-record encryption is not configured.") from exc
+
+
+def _encrypt_clinical_payload(value: dict[str, Any]) -> str:
+    try:
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "Clinical record content must be valid JSON data.") from exc
+    if len(raw.encode("utf-8")) > 8000:
+        raise HTTPException(413, "Clinical record content exceeds the 8 KB limit.")
+    return _clinical_fernet().encrypt(raw.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_clinical_payload(value: str) -> dict[str, Any]:
+    try:
+        decoded = _clinical_fernet().decrypt(value.encode("ascii"))
+        result = json.loads(decoded)
+        if not isinstance(result, dict):
+            raise ValueError("payload is not an object")
+        return result
+    except HTTPException:
+        raise
+    except (InvalidToken, ValueError, UnicodeError) as exc:
+        raise HTTPException(503, "Clinical record is unavailable with the configured encryption key.") from exc
+
+
+def _decrypt_clinical_text(value: str) -> str:
+    try:
+        return _clinical_fernet().decrypt(value.encode("ascii")).decode("utf-8")
+    except HTTPException:
+        raise
+    except (InvalidToken, UnicodeError) as exc:
+        raise HTTPException(503, "Clinical record is unavailable with the configured encryption key.") from exc
+
+
+def _utc_naive(value: datetime | None) -> datetime:
+    value = value or datetime.utcnow()
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _get_shift(db: Session, staff: HospitalStaff, shift_id: int, *, active: bool = True) -> HospitalShift:
+    shift = db.query(HospitalShift).filter(
+        HospitalShift.id == shift_id,
+        HospitalShift.hospital_id == staff.hospital_id,
+    ).first()
+    if not shift:
+        raise HTTPException(404, "Shift not found.")
+    if shift.responsible_staff_id != staff.id and staff.role != "admin":
+        raise HTTPException(403, "This shift belongs to another staff member.")
+    if active and shift.status != "active":
+        raise HTTPException(409, "This shift is closed.")
+    return shift
+
+
+def _active_shift(db: Session, staff: HospitalStaff) -> HospitalShift | None:
+    return db.query(HospitalShift).filter(
+        HospitalShift.hospital_id == staff.hospital_id,
+        HospitalShift.responsible_staff_id == staff.id,
+        HospitalShift.status == "active",
+    ).order_by(HospitalShift.started_at.desc()).first()
+
+
+def _log_alert_in_active_shift(db: Session, staff: HospitalStaff, alert: HospitalAlert, event_type: str, occurred_at: datetime) -> None:
+    shift = _active_shift(db, staff)
+    if not shift:
+        return
+    assignment = db.query(HospitalShiftAssignment.id).filter(
+        HospitalShiftAssignment.shift_id == shift.id,
+        HospitalShiftAssignment.patient_id == alert.patient_id,
+        HospitalShiftAssignment.released_at.is_(None),
+    ).first()
+    if not assignment:
+        return
+    db.add(HospitalShiftEvent(
+        hospital_id=staff.hospital_id, shift_id=shift.id, staff_id=staff.id,
+        patient_id=alert.patient_id, event_type=event_type,
+        related_reading_id=alert.reading_id, occurred_at=occurred_at,
+    ))
+
+
+def _require_shift_patient(db: Session, shift: HospitalShift, patient_id: int) -> HospitalShiftAssignment:
+    assignment = db.query(HospitalShiftAssignment).filter(
+        HospitalShiftAssignment.hospital_id == shift.hospital_id,
+        HospitalShiftAssignment.shift_id == shift.id,
+        HospitalShiftAssignment.patient_id == patient_id,
+        HospitalShiftAssignment.released_at.is_(None),
+    ).first()
+    if not assignment:
+        raise HTTPException(409, "Assign this patient to the active shift before recording care activity.")
+    return assignment
+
+
+@router.post("/shifts")
+def start_shift(payload: ShiftInput = Body(default=ShiftInput()), staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db)):
+    responsible_id = payload.responsible_staff_id or staff.id
+    if staff.role != "admin" and responsible_id != staff.id:
+        raise HTTPException(403, "Only an administrator can create a shift for another staff member.")
+    responsible = db.query(HospitalStaff).filter(
+        HospitalStaff.id == responsible_id,
+        HospitalStaff.hospital_id == staff.hospital_id,
+        HospitalStaff.is_active == True,
+    ).first()
+    if not responsible:
+        raise HTTPException(404, "Active hospital staff member not found.")
+    if _active_shift(db, responsible):
+        raise HTTPException(409, "This staff member already has an active shift.")
+    shift = HospitalShift(
+        hospital_id=staff.hospital_id,
+        responsible_staff_id=responsible.id,
+        created_by=staff.id,
+    )
+    db.add(shift)
+    _audit(db, staff, None, "shift_started")
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "An active shift was started for this staff member at the same time.") from exc
+    db.refresh(shift)
+    return {"id": shift.id, "responsible_staff_id": shift.responsible_staff_id,
+            "responsible_staff_name": responsible.name, "status": shift.status,
+            "started_at": shift.started_at.isoformat()}
+
+
+@router.get("/shifts/current")
+def current_shift(staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db)):
+    shift = _active_shift(db, staff)
+    if not shift:
+        return None
+    assignments = db.query(HospitalShiftAssignment, Patient).join(
+        Patient, Patient.id == HospitalShiftAssignment.patient_id,
+    ).filter(
+        HospitalShiftAssignment.shift_id == shift.id,
+        HospitalShiftAssignment.released_at.is_(None),
+    ).order_by(HospitalShiftAssignment.assigned_at.asc()).all()
+    visible = []
+    for assignment, patient in assignments:
+        try:
+            _patient, consent, scopes = _require_patient_access(db, staff, patient.id)
+        except HTTPException:
+            continue
+        if not ({"vitals", "clinical_records", "care_summary"} & scopes):
+            continue
+        visible.append({"patient_id": patient.id, "name": patient.name,
+                        "assigned_at": assignment.assigned_at.isoformat(),
+                        "consent_expires_at": consent.expires_at.isoformat(),
+                        "allowed_scopes": sorted(scopes)})
+    _audit(db, staff, None, "current_shift_viewed")
+    db.commit()
+    responsible = db.query(HospitalStaff).filter(HospitalStaff.id == shift.responsible_staff_id).first()
+    return {"id": shift.id, "status": shift.status, "started_at": shift.started_at.isoformat(),
+            "responsible_staff_id": shift.responsible_staff_id,
+            "responsible_staff_name": responsible.name if responsible else None,
+            "patients": visible}
+
+
+@router.post("/shifts/{shift_id}/patients/{patient_id}")
+def assign_patient_to_shift(
+    shift_id: int, patient_id: int,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    shift = _get_shift(db, staff, shift_id)
+    _patient, consent, scopes = _require_patient_access(db, staff, patient_id)
+    if not ({"vitals", "clinical_records", "care_summary"} & scopes):
+        raise HTTPException(403, "Patient consent does not include shift worklist access.")
+    existing = db.query(HospitalShiftAssignment).filter(
+        HospitalShiftAssignment.hospital_id == staff.hospital_id,
+        HospitalShiftAssignment.patient_id == patient_id,
+        HospitalShiftAssignment.released_at.is_(None),
+    ).first()
+    if existing:
+        raise HTTPException(409, "This patient is already assigned to an active hospital shift.")
+    assignment = HospitalShiftAssignment(
+        hospital_id=staff.hospital_id, shift_id=shift.id, patient_id=patient_id, assigned_by=staff.id,
+    )
+    db.add(assignment)
+    _audit(db, staff, patient_id, "patient_assigned_to_shift", scopes)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "The patient was assigned to another shift at the same time. Refresh and retry.") from exc
+    return {"status": "assigned", "patient_id": patient_id, "shift_id": shift.id,
+            "consent_id": consent.consent_id}
+
+
+@router.delete("/shifts/{shift_id}/patients/{patient_id}")
+def release_patient_from_shift(
+    shift_id: int, patient_id: int,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    shift = _get_shift(db, staff, shift_id)
+    assignment = _require_shift_patient(db, shift, patient_id)
+    assignment.released_at = datetime.utcnow()
+    assignment.released_by = staff.id
+    _audit(db, staff, patient_id, "patient_released_from_shift")
+    db.commit()
+    return {"status": "released", "patient_id": patient_id, "shift_id": shift.id}
+
+
+@router.post("/shifts/{shift_id}/end")
+def end_shift(shift_id: int, staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db)):
+    shift = _get_shift(db, staff, shift_id)
+    now = datetime.utcnow()
+    assignments = db.query(HospitalShiftAssignment).filter(
+        HospitalShiftAssignment.shift_id == shift.id,
+        HospitalShiftAssignment.released_at.is_(None),
+    ).all()
+    for assignment in assignments:
+        assignment.released_at = now
+        assignment.released_by = staff.id
+    shift.status = "closed"
+    shift.ended_at = now
+    _audit(db, staff, None, "shift_ended")
+    db.commit()
+    return {"status": "closed", "shift_id": shift.id, "ended_at": now.isoformat(),
+            "patients_released": len(assignments)}
+
+
+@router.post("/shifts/{shift_id}/events")
+def create_shift_event(
+    shift_id: int, payload: ShiftEventInput,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    shift = _get_shift(db, staff, shift_id)
+    _require_shift_patient(db, shift, payload.patient_id)
+    required_scope = {"vitals"} if payload.event_type == "measurement_reviewed" else {"clinical_records"}
+    _patient, _consent, scopes = _require_patient_access(db, staff, payload.patient_id, required_scope)
+    if payload.event_type == "measurement_reviewed":
+        if payload.related_reading_id is None:
+            raise HTTPException(400, "Choose the stored reading being reviewed.")
+        reading = db.query(TempReading).filter(
+            TempReading.id == payload.related_reading_id,
+            TempReading.patient_id == payload.patient_id,
+        ).first()
+        if not reading:
+            raise HTTPException(404, "The reading was not found for this patient.")
+    elif not payload.details or not payload.details.strip():
+        raise HTTPException(400, "Describe the action or handover note.")
+    occurred_at = _utc_naive(payload.occurred_at)
+    if occurred_at > datetime.utcnow() + timedelta(minutes=5):
+        raise HTTPException(400, "Event time cannot be more than five minutes in the future.")
+    encrypted = _clinical_fernet().encrypt(payload.details.strip().encode("utf-8")).decode("ascii") if payload.details else None
+    event = HospitalShiftEvent(
+        hospital_id=staff.hospital_id, shift_id=shift.id, staff_id=staff.id,
+        patient_id=payload.patient_id, event_type=payload.event_type,
+        related_reading_id=payload.related_reading_id, occurred_at=occurred_at,
+        details_ciphertext=encrypted,
+    )
+    db.add(event)
+    _audit(db, staff, payload.patient_id, f"shift_{payload.event_type}", scopes)
+    db.commit()
+    db.refresh(event)
+    return {"id": event.id, "shift_id": shift.id, "patient_id": event.patient_id,
+            "event_type": event.event_type, "occurred_at": event.occurred_at.isoformat(),
+            "recorded_at": event.recorded_at.isoformat()}
+
+
+@router.get("/shifts/{shift_id}/patients/{patient_id}/events")
+def list_shift_events(
+    shift_id: int, patient_id: int,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    shift = _get_shift(db, staff, shift_id, active=False)
+    _patient, _consent, scopes = _require_patient_access(db, staff, patient_id)
+    rows = db.query(HospitalShiftEvent).filter(
+        HospitalShiftEvent.hospital_id == staff.hospital_id,
+        HospitalShiftEvent.shift_id == shift.id,
+        HospitalShiftEvent.patient_id == patient_id,
+    ).order_by(HospitalShiftEvent.occurred_at.desc()).limit(100).all()
+    result = []
+    for event in rows:
+        needed = {"vitals"} if event.event_type in {"measurement_reviewed", "alert_acknowledged", "alert_resolved"} else {"clinical_records"}
+        if "care_summary" not in scopes and not (needed & scopes):
+            continue
+        details = None
+        if event.details_ciphertext:
+            details = _decrypt_clinical_text(event.details_ciphertext)
+        actor = db.query(HospitalStaff.name).filter(HospitalStaff.id == event.staff_id).scalar()
+        result.append({"id": event.id, "event_type": event.event_type, "staff_id": event.staff_id,
+                       "staff_name": actor, "related_reading_id": event.related_reading_id,
+                       "occurred_at": event.occurred_at.isoformat(), "recorded_at": event.recorded_at.isoformat(),
+                       "details": details})
+    _audit(db, staff, patient_id, "shift_events_viewed", scopes)
+    db.commit()
+    return result
+
+
+_CLINICAL_REQUIRED_FIELDS = {
+    "admission": {"reason"}, "diagnosis": {"diagnosis"}, "infection": {"condition"},
+    "medication_order": {"medication", "dose", "route", "frequency"},
+    "medication_administration": {"order_record_id", "medication", "dose", "administered_at"},
+    "lab_result": {"test", "result", "units"},
+    "diagnostic_result": {"examination", "result"},
+    "medical_note": {"text"}, "nursing_note": {"text"},
+    "measurement_observation": {"reading_id", "note"},
+}
+_DOCTOR_RECORD_TYPES = {"admission", "diagnosis", "infection", "medication_order", "lab_result", "diagnostic_result", "medical_note"}
+_NURSE_RECORD_TYPES = {"medication_administration", "nursing_note", "measurement_observation"}
+
+
+@router.post("/clinical-records")
+def create_clinical_record(
+    payload: ClinicalRecordInput,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    if staff.role == "doctor" and payload.record_type not in _DOCTOR_RECORD_TYPES:
+        raise HTTPException(403, "A doctor account cannot write nursing administration records.")
+    if staff.role == "nurse" and payload.record_type not in _NURSE_RECORD_TYPES:
+        raise HTTPException(403, "A nurse account cannot author diagnoses, orders, or medical notes.")
+    if staff.role not in {"doctor", "nurse"}:
+        raise HTTPException(403, "A clinical staff account is required to write a patient record.")
+    required_fields = _CLINICAL_REQUIRED_FIELDS[payload.record_type]
+    if not required_fields <= set(payload.content):
+        raise HTTPException(400, "The clinical entry is missing required fields for its record type.")
+    if any(not isinstance(value, (str, int, float, bool)) for value in payload.content.values()):
+        raise HTTPException(400, "Clinical entry fields must be scalar values.")
+    if any(isinstance(value, str) and not value.strip() for key, value in payload.content.items() if key in required_fields):
+        raise HTTPException(400, "Required clinical entry fields cannot be blank.")
+    _patient, _consent, scopes = _require_patient_access(db, staff, payload.patient_id, {"clinical_records"})
+    shift = _active_shift(db, staff)
+    if not shift:
+        raise HTTPException(409, "Start a staff shift before entering a clinical record.")
+    _require_shift_patient(db, shift, payload.patient_id)
+    if payload.record_type == "medication_administration":
+        try:
+            order_id = int(payload.content["order_record_id"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "Medication administration must reference an authorized medication order.") from exc
+        order = db.query(HospitalClinicalRecord).filter(
+            HospitalClinicalRecord.id == order_id,
+            HospitalClinicalRecord.hospital_id == staff.hospital_id,
+            HospitalClinicalRecord.patient_id == payload.patient_id,
+            HospitalClinicalRecord.record_type == "medication_order",
+        ).first()
+        if not order:
+            raise HTTPException(409, "The referenced medication order was not found for this patient.")
+    if payload.record_type == "measurement_observation":
+        try:
+            reading_id = int(payload.content["reading_id"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "A measurement observation must reference a stored reading.") from exc
+        reading = db.query(TempReading.id).filter(
+            TempReading.id == reading_id,
+            TempReading.patient_id == payload.patient_id,
+        ).first()
+        if not reading:
+            raise HTTPException(404, "The referenced measurement was not found for this patient.")
+    encrypted = _encrypt_clinical_payload(payload.content)
+    record = HospitalClinicalRecord(
+        hospital_id=staff.hospital_id, patient_id=payload.patient_id, created_by=staff.id,
+        shift_id=shift.id, record_type=payload.record_type,
+        occurred_at=_utc_naive(payload.occurred_at), content_ciphertext=encrypted,
+    )
+    db.add(record)
+    _audit(db, staff, payload.patient_id, f"clinical_record_{payload.record_type}_created", scopes)
+    db.commit()
+    db.refresh(record)
+    return {"id": record.id, "record_type": record.record_type, "patient_id": record.patient_id,
+            "shift_id": record.shift_id, "occurred_at": record.occurred_at.isoformat(),
+            "recorded_at": record.recorded_at.isoformat(), "status": "recorded"}
+
+
+@router.get("/patients/{patient_id}/clinical-records")
+def list_clinical_records(
+    patient_id: int,
+    staff: HospitalStaff = Depends(get_current_hospital_staff), db: Session = Depends(get_db),
+):
+    _patient, _consent, scopes = _require_patient_access(db, staff, patient_id, {"clinical_records"})
+    rows = db.query(HospitalClinicalRecord).filter(
+        HospitalClinicalRecord.hospital_id == staff.hospital_id,
+        HospitalClinicalRecord.patient_id == patient_id,
+    ).order_by(HospitalClinicalRecord.occurred_at.desc()).limit(200).all()
+    result = []
+    for record in rows:
+        actor = db.query(HospitalStaff.name).filter(HospitalStaff.id == record.created_by).scalar()
+        result.append({"id": record.id, "record_type": record.record_type,
+                       "created_by": record.created_by, "created_by_name": actor,
+                       "shift_id": record.shift_id, "occurred_at": record.occurred_at.isoformat(),
+                       "recorded_at": record.recorded_at.isoformat(),
+                       "content": _decrypt_clinical_payload(record.content_ciphertext)})
+    _audit(db, staff, patient_id, "clinical_records_viewed", scopes)
+    db.commit()
+    return result
 
 
 @router.post("/patients/{patient_id}/push-to-emr")

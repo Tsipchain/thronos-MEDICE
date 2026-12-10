@@ -6,6 +6,7 @@ bleak
 web3
 httpx
 bcrypt
+cryptography>=41.0
 aiohttp
 stripe
 google-auth

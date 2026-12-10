@@ -13,8 +13,7 @@ async def _send_fcm(token: str, title: str, body: str, data: dict = None):
     Requires GOOGLE_APPLICATION_CREDENTIALS env var set.
     """
     if not FCM_PROJECT_ID:
-        print(f"⚠️  FCM not configured. Would send: {title} - {body}")
-        return
+        return {"status": "not_configured", "error_code": None, "provider_message_id": None}
 
     try:
         import google.auth
@@ -38,9 +37,16 @@ async def _send_fcm(token: str, title: str, body: str, data: dict = None):
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=message, headers=headers) as resp:
                 if resp.status != 200:
-                    print(f"❌ FCM error {resp.status}: {await resp.text()}")
-    except Exception as e:
-        print(f"❌ FCM send failed: {e}")
+                    # Do not log provider response bodies or device tokens.
+                    return {"status": "failed", "error_code": f"http_{resp.status}", "provider_message_id": None}
+                try:
+                    body = await resp.json()
+                except Exception:
+                    body = {}
+                return {"status": "provider_accepted", "error_code": None,
+                        "provider_message_id": body.get("name") if isinstance(body, dict) else None}
+    except Exception:
+        return {"status": "failed", "error_code": "provider_error", "provider_message_id": None}
 
 
 async def send_fever_alert(token: str, temperature: float):
@@ -55,7 +61,7 @@ async def send_fever_alert(token: str, temperature: float):
 
 async def send_hospital_observation_alert(token: str):
     """Send a content-free staff notification; patient data stays behind sign-in."""
-    await _send_fcm(
+    return await _send_fcm(
         token,
         title="Νέα ειδοποίηση MEDICE",
         body="Υπάρχει νέα παρατήρηση για έλεγχο. Συνδεθείτε στο MEDICE.",
