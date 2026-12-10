@@ -29,7 +29,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
         ? apiError.detail
         : apiError.detail?.message || apiError.message || message;
     } catch { /* use the HTTP status */ }
-    const error = new Error(message) as Error & { status?: number; code?: string };
+    if (response.status === 404 && ['/register', '/login'].includes(path.replace(/^\\/+/, ''))) {\n      message = 'Η υπηρεσία εγγραφής και σύνδεσης δεν είναι ακόμη ενεργή. Δοκίμασε αργότερα ή επικοινώνησε με την υποστήριξη.';\n    }\n    const error = new Error(message) as Error & { status?: number; code?: string };
     error.status = response.status;
     error.code = apiError?.detail?.code;
     throw error;
