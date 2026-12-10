@@ -28,7 +28,6 @@ from notifications import (
     send_rapid_fever_alert,
 )
 from blockchain import record_fever_start, record_fever_end
-from hospital_api import router as hospital_router
 from thronos_integration import router as thronos_router
 from reseller_api import router as reseller_router
 from sqlalchemy import create_engine
@@ -254,7 +253,8 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-app.include_router(hospital_router)
+# Hospital endpoints stay out of the public preview until hospital identity,
+# guardian-authorized consent, and access revocation are enforced end to end.
 app.include_router(thronos_router)
 app.include_router(reseller_router)
 

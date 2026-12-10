@@ -1,56 +1,55 @@
 # thronos-MEDICE
 
-**ThronomedICE** — Decentralized child fever & vital signs monitoring, built on the Thronos blockchain.
+**ThronomedICE** is a health technology prototype exploring how connected devices, family-facing software, and healthcare organizations might work together.
 
-## Architecture
+## Current release boundary
+
+The public Railway deployment is a **technical preview**, not a patient service. As of 10 December 2026, its API does not expose the guardian registration, login, patient, or reading routes expected by the app. The hospital integration router is also disabled in the preview until its identity and guardian-consent flow is complete. The public site therefore provides a static preview with synthetic values and keeps account registration and login disabled.
+
+Do not submit names, health identifiers, device readings, or other real patient data. Do not use the preview to make or support clinical decisions. Hospital identity, access controls, guardian consent, privacy documentation, and device/software regulatory readiness must be completed before any real-data evaluation is considered.
+
+## Target architecture
+
+The following describes the intended system, not the current deployment:
 
 ```
 [ESP32-S3 Wristband]
-    │  BLE (every 5 min)
+    │  BLE
     ▼
-[React Native App]  ──HTTPS──►  [FastAPI Service]  (3 Railway replicas)
-                                      │
-                    ┌─────────────────┼──────────────────────┐
-                    ▼                 ▼                      ▼
-              [Redis]         [TimescaleDB]        [Thronos Chain]
-           (fever state)    (10-yr history)      (FeverHistory.sol)
-                                      │
-                                [Hospital API]  (guardian-controlled access)
+[Mobile App] ──HTTPS──► [FastAPI Service]
+                              │
+                ┌─────────────┼──────────────┐
+                ▼             ▼              ▼
+             [Redis]     [TimescaleDB]   [Thronos Chain]
+          (planned state) (planned data) (optional anchor)
+                              │
+                       [Hospital API]
 ```
 
-## Components
+## Repository components
 
-| Path | Description |
-|------|-------------|
-| `main.py` | FastAPI app — readings, fever lifecycle, FCM alerts |
-| `vital_analyzer.py` | Redis-backed temp + SpO2 + BPM state machine |
-| `blockchain.py` | Web3 client for FeverHistory.sol |
-| `hospital_api.py` | Hospital read access with guardian consent |
-| `node_heartbeat.py` | On-chain node registration & reward claiming |
-| `contracts/FeverHistory.sol` | Immutable fever records on Thronos |
-| `contracts/NodeRewardPool.sol` | 5% block reward pool for nodes/ASICs |
-| `firmware/` | ESP32-S3 Arduino firmware (MLX90614 + MAX30102) |
-| `mobile/` | React Native app (BLE + FCM) |
-| `nginx/` | Production load balancer config |
+| Path | Status / purpose |
+|------|------------------|
+| `main.py` | FastAPI health endpoint and router setup; core guardian/patient API is not implemented in the current release. |
+| `hospital_api.py` | Hospital integration prototype; authentication and consent flow need completion before real use. |
+| `vital_analyzer.py`, `local_analyzer.py` | Prototype vital-sign analysis logic; thresholds are not clinically validated. |
+| `blockchain.py` | Prototype Thronos anchoring client. |
+| `node_heartbeat.py` | Prototype node heartbeat/reward client; not an active MEDICE feature. |
+| `contracts/` | Solidity prototypes for fever records and node rewards. |
+| `firmware/`, `hardware/` | Device firmware and draft hardware specifications. Device measurements and safety require independent verification. |
+| `mobile/` | React Native BLE/FCM prototype. |
+| `frontend/` | Next.js technical preview; hospital pages use synthetic data only. |
 
-## Quick Start
+## Local development
 
-```bash
-cp .env.example .env
-# fill in THRONOS_RPC_URL, MEDICE_PRIVATE_KEY, etc.
-docker-compose up -d
-```
+The frontend can be run locally from `frontend/` with `npm install` and `npm run dev`. The backend health endpoint can be run with the repository's Python dependencies and `uvicorn main:app`.
 
-## Production Deploy (Railway)
+The currently deployed backend does not support guardian registration, login, patient records, or readings. Do not connect real users or devices to this preview.
 
-```bash
-# Deploy contracts first
-cd contracts && python deploy.py
-# Set FEVER_CONTRACT_ADDRESS in Railway dashboard
-# Push to main → Railway auto-deploys 3 replicas
-```
+## Railway
 
-## Reward Pool
+Railway hosts a frontend preview and a separate backend service. A successful deployment only confirms that the service started; it does not mean the clinical, privacy, security, or device requirements for a patient pilot have been met. Do not deploy patient-facing functionality until the required API and safeguards are implemented and reviewed.
 
-MEDICE API replicas participate in the Thronos `NodeRewardPool` (5% of block rewards).
-Run `node_heartbeat.py` on each replica to register, send heartbeats, and claim THR rewards.
+## Planned reward pool
+
+The repository includes a `NodeRewardPool` contract and heartbeat client. Reward-pool operation is not part of the current MEDICE preview and must not be presented as an active production feature until deployment and monitoring are verified.

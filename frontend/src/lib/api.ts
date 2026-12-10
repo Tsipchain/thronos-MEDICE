@@ -1,11 +1,5 @@
 function base(): string {
   const fallback = 'https://thronos-medice.up.railway.app';
-  if (typeof window !== 'undefined') {
-    const localUrl = localStorage.getItem('medice_api_url') || '';
-    return normalizeBaseUrl(localUrl) ||
-      normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL || '') ||
-      normalizeBaseUrl(fallback);
-  }
   return normalizeBaseUrl(process.env.NEXT_PUBLIC_API_URL || '') || normalizeBaseUrl(fallback);
 }
 

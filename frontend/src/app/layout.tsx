@@ -3,7 +3,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'ThronomedICE',
-  description: 'Σύστημα παρακολούθησης ζωτικών σημείων',
+  description: 'Τεχνικό πρωτότυπο και συνθετική προεπισκόπηση του ThronomedICE.',
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
