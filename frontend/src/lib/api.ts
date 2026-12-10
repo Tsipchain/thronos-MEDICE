@@ -107,6 +107,12 @@ export const createCheckoutSession = (patientId: number, plan: 'basic' | 'bp') =
     { method: 'POST', body: JSON.stringify({ plan }) },
   );
 
+export const verifyCheckoutSession = (patientId: number, sessionId: string) =>
+  req<{ status: string; payment_method_on_file: boolean; plan: 'basic' | 'bp'; current_period_end: string | null; monthly_amount_eur: number; currency: string }>(
+    `/patients/${patientId}/billing/verify-checkout`,
+    { method: 'POST', body: JSON.stringify({ session_id: sessionId }) },
+  );
+
 export const postReading = (data: {
   patient_id: string;
   device_id: string;
