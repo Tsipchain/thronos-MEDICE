@@ -28,6 +28,11 @@ def _secret() -> bytes:
     return value.encode("utf-8")
 
 
+def require_auth_configuration() -> None:
+    """Fail before account changes when the patient session key is unavailable."""
+    _secret()
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
