@@ -1,33 +1,36 @@
-const FALLBACK_API_URL = 'https://thronos-medice.up.railway.app';
-const TOKEN_KEY = 'medice_hospital_access_token';
+const SESSION_HINT_KEY = 'medice_hospital_session_active';
+const LEGACY_TOKEN_KEY = 'medice_hospital_access_token';
 
-function apiBase(): string {
-  return (process.env.NEXT_PUBLIC_API_URL || FALLBACK_API_URL).trim().replace(/\/+$/, '');
-}
+function apiBase(): string { return '/api/medice'; }
 
 export function getHospitalToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return window.sessionStorage.getItem(TOKEN_KEY);
+  window.sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+  return window.localStorage.getItem(SESSION_HINT_KEY) ? 'cookie-session' : null;
 }
 
-export function setHospitalToken(token: string): void {
-  window.sessionStorage.setItem(TOKEN_KEY, token);
+export function setHospitalToken(_token?: string): void {
+  window.localStorage.setItem(SESSION_HINT_KEY, '1');
 }
 
 export function clearHospitalSession(): void {
-  if (typeof window !== 'undefined') window.sessionStorage.removeItem(TOKEN_KEY);
+  if (typeof window !== 'undefined') {
+    window.sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+    window.localStorage.removeItem(SESSION_HINT_KEY);
+    void fetch('/api/medice/session/logout?scope=hospital', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  }
 }
 
 async function request<T>(path: string, init: RequestInit = {}, publicRequest = false): Promise<T> {
   const headers = new Headers(init.headers || {});
   headers.set('Accept', 'application/json');
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  const token = publicRequest ? null : getHospitalToken();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  void publicRequest;
 
   const response = await fetch(`${apiBase()}/${path.replace(/^\/+/, '')}`, {
     ...init,
     headers,
+    credentials: 'same-origin',
     cache: 'no-store',
   });
   if (!response.ok) {
@@ -122,14 +125,14 @@ export type PatientLookup = {
 };
 
 export const hospitalLogin = (email: string, password: string) =>
-  request<{ access_token: string; token_type: string; expires_in: number; staff: HospitalStaff; password_reset_required: boolean }>(
+  request<{ token_type: string; expires_in: number; staff: HospitalStaff; password_reset_required: boolean }>(
     '/hospital/staff/login',
     { method: 'POST', body: JSON.stringify({ email, password }) },
     true,
   );
 
 export const changeHospitalPassword = (currentPassword: string, newPassword: string) =>
-  request<{ status: string; access_token: string; token_type: string; expires_in: number }>(
+  request<{ status: string; token_type: string; expires_in: number }>(
     '/hospital/staff/password',
     { method: 'POST', body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }) },
   );

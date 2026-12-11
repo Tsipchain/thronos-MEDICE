@@ -18,7 +18,7 @@ export default function HospitalLoginPage() {
     setError('');
     try {
       const session = await hospitalLogin(email, password);
-      setHospitalToken(session.access_token);
+      setHospitalToken();
       router.replace(session.password_reset_required ? '/hospital/change-password' : '/hospital/worklist');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Η σύνδεση απέτυχε.');
@@ -45,7 +45,7 @@ export default function HospitalLoginPage() {
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
             <button disabled={busy} className="w-full rounded-lg bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-60">{busy ? 'Σύνδεση…' : 'Σύνδεση'}</button>
           </form>
-          <p className="mt-5 text-xs leading-5 text-slate-500">Η συνεδρία αποθηκεύεται προσωρινά στην καρτέλα του browser. Για πραγματικά δεδομένα απαιτούνται λογαριασμός νοσοκομείου και συγκατάθεση επιβεβαιωμένη στο blockchain.</p>
+          <p className="mt-5 text-xs leading-5 text-slate-500">Η συνεδρία φυλάσσεται σε HttpOnly cookie και δεν είναι προσβάσιμη από JavaScript της σελίδας. Για πρόσβαση σε στοιχεία ασθενή απαιτούνται ενεργός λογαριασμός και συγκατάθεση επιβεβαιωμένη στο blockchain.</p>
         </section>
       </div>
     </main>

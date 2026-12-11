@@ -1,5 +1,6 @@
 import React, { createContext, useEffect, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { clearAccessToken, readAccessToken, saveAccessToken } from "../services/secureAuth";
 import axios from "axios";
 
 const DEFAULT_API_URL = "https://thronos-medice.up.railway.app";
@@ -20,13 +21,17 @@ export function APIProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const [savedToken, savedGuardian, savedPatient] = await Promise.all([
-          AsyncStorage.getItem("medice_access_token"),
+          readAccessToken(),
           AsyncStorage.getItem("medice_guardian"),
           AsyncStorage.getItem("medice_patient"),
         ]);
         if (savedToken) setToken(savedToken);
         if (savedGuardian) setGuardian(JSON.parse(savedGuardian));
         if (savedPatient) setPatient(JSON.parse(savedPatient));
+      } catch {
+        setToken(null);
+        setGuardian(null);
+        setPatient(null);
       } finally {
         setAuthReady(true);
       }
@@ -39,12 +44,12 @@ export function APIProvider({ children }: { children: React.ReactNode }) {
   const saveSession = async (data: any, selectedPatient?: any) => {
     const newGuardian = { id: data.guardian_id, name: data.name, email: data.email };
     const selected = selectedPatient || data.patients?.find((p: any) => p.id === data.patient_id) || data.patients?.[0] || null;
+    await saveAccessToken(data.access_token);
     setToken(data.access_token);
     setGuardian(newGuardian);
     setPatients(data.patients || []);
     setPatient(selected);
     await AsyncStorage.multiSet([
-      ["medice_access_token", data.access_token],
       ["medice_guardian", JSON.stringify(newGuardian)],
       ["medice_patients", JSON.stringify(data.patients || [])],
       ["medice_patient", JSON.stringify(selected)],
@@ -69,6 +74,7 @@ export function APIProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     setGuardian(null); setPatient(null); setPatients([]); setToken(null); setFeverHistory([]);
     await AsyncStorage.multiRemove(["medice_access_token", "medice_guardian", "medice_patient", "medice_patients"]);
+    await clearAccessToken();
   };
 
   const createPatient = async (data: {

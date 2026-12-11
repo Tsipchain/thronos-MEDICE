@@ -19,7 +19,7 @@ export default function PreferencesPage() {
 
   useEffect(() => {
     const raw = localStorage.getItem('medice_patient');
-    if (!raw || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
+    if (!raw || !localStorage.getItem('medice_session_active')) { router.replace('/login'); return; }
     setPatient(JSON.parse(raw));
   }, [router]);
 

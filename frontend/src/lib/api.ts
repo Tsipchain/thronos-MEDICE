@@ -1,23 +1,15 @@
-const FALLBACK_API_URL = 'https://thronos-medice.up.railway.app';
-
-function apiBase(): string {
-  return (process.env.NEXT_PUBLIC_API_URL || FALLBACK_API_URL).trim().replace(/\/+$/, '');
-}
+function apiBase(): string { return '/api/medice'; }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
   headers.set('Accept', 'application/json');
   if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-
-  // The API origin is build-configured. A token is never sent to a URL supplied by a user.
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('medice_access_token');
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-  }
+  if (typeof window !== 'undefined') localStorage.removeItem('medice_access_token');
 
   const response = await fetch(`${apiBase()}/${path.replace(/^\/+/, '')}`, {
     ...init,
     headers,
+    credentials: 'same-origin',
     cache: 'no-store',
   });
   if (!response.ok) {
@@ -45,7 +37,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const clearSession = () => {
   if (typeof window === 'undefined') return;
-  for (const key of ['medice_access_token', 'medice_guardian', 'medice_patient']) localStorage.removeItem(key);
+  for (const key of ['medice_access_token', 'medice_session_active', 'medice_guardian', 'medice_patient']) localStorage.removeItem(key);
+  void fetch('/api/medice/session/logout?scope=patient', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+};
+
+export const setPatientSessionHint = () => {
+  if (typeof window !== 'undefined') localStorage.setItem('medice_session_active', '1');
 };
 
 export const getVitals = (id: number) => req<any>(`/patients/${id}/vitals`);
@@ -72,7 +69,6 @@ export type AuthResponse = {
   email: string;
   patients: any[];
   patient_id: number;
-  access_token: string;
   token_type: 'bearer';
   expires_in: number;
 };

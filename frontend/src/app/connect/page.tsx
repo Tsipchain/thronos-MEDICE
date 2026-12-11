@@ -19,7 +19,7 @@ export default function ConnectPage() {
 
   useEffect(() => {
     const raw = localStorage.getItem('medice_patient');
-    if (!raw || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
+    if (!raw || !localStorage.getItem('medice_session_active')) { router.replace('/login'); return; }
     setPatient(JSON.parse(raw));
     return () => { void stopNotifications.current?.(); };
   }, [router]);
@@ -41,7 +41,7 @@ export default function ConnectPage() {
     try {
       await connectDevice(device.deviceId);
       const discovered = await discoverDeviceProfile(device.deviceId, device.name || '');
-      if (!['thronomedice-json', 'standard_health_thermometer'].includes(discovered.profile)) {
+      if (!['thronomedice-json', 'standard_health_thermometer', 'thermodoc-ieee11073', 'genial-t31-temperature'].includes(discovered.profile)) {
         throw new Error('Η συσκευή συνδέθηκε, αλλά το πρωτόκολλο μέτρησής της δεν έχει ενσωματωθεί ακόμη. Δεν θα καταχωριστεί ούτε θα αποθηκευτεί εικονική μέτρηση.');
       }
       const row = { ...device, profile: discovered.profile };
@@ -89,9 +89,9 @@ export default function ConnectPage() {
   return <main className="mx-auto min-h-screen max-w-2xl px-4 py-8">
     <Link href="/dashboard" className="text-sm font-semibold text-slate-500 hover:text-slate-900">← Πίσω στο προφίλ</Link>
     <h1 className="mt-4 text-3xl font-bold text-slate-950">Συσκευές Bluetooth</h1>
-    <p className="mt-2 text-sm leading-6 text-slate-600">Ενεργό προφίλ: <strong>{patient?.name || '—'}</strong>. Αυτή η οθόνη δέχεται το ThronomedICE BLE προφίλ και θερμόμετρα που ακολουθούν πλήρως το πρότυπο Bluetooth Health Thermometer.</p>
+    <p className="mt-2 text-sm leading-6 text-slate-600">Ενεργό προφίλ: <strong>{patient?.name || '—'}</strong>. Υποστηρίζονται ThronomedICE, θερμόμετρα BLE Health Thermometer, ThermoDOC και Genial T31 με έλεγχο της μορφής κάθε πραγματικής μέτρησης.</p>
     <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
-      Δεν καταχωρίζονται δοκιμαστικές ή τυχαίες τιμές. Η απλή ιστοσελίδα δεν παρέχει BLE. Η σύνδεση αυτής της οθόνης απαιτεί Android εφαρμογή με το Bluetooth plugin· στο iOS χρειάζεται η native εφαρμογή. ThermoDOC και Genial T31 έχουν ξεχωριστούς native αποκωδικοποιητές και δεν δηλώνονται ως υποστηριζόμενα από αυτή την οθόνη.
+      Δεν καταχωρίζονται δοκιμαστικές ή τυχαίες τιμές. Η απευθείας σύνδεση απαιτεί εγκατεστημένη εφαρμογή iOS ή Android με ενεργό Bluetooth bridge· το PWA σε browser δεν παρέχει σταθερό BLE, ιδιαίτερα στο iPhone. Η πρώτη σύνδεση ζητά άδεια από το λειτουργικό και αποθηκεύονται μόνο μετρήσεις που περνούν έλεγχο μορφής και ορίων.
     </div>
     <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap gap-3">

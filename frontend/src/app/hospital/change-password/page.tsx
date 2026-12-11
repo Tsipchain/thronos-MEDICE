@@ -27,7 +27,7 @@ export default function HospitalChangePasswordPage() {
     setBusy(true);
     try {
       const result = await changeHospitalPassword(currentPassword, newPassword);
-      setHospitalToken(result.access_token);
+      setHospitalToken();
       router.replace('/hospital/worklist');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Δεν ήταν δυνατή η αλλαγή κωδικού.');

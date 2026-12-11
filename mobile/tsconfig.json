@@ -3,6 +3,6 @@
   "compilerOptions": {
     "strict": true,
     "baseUrl": ".",
-    "types": ["react-native"]
+    "types": ["react-native", "jest"]
   }
 }

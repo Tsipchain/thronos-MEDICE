@@ -75,6 +75,8 @@ The API origin is fixed in the app source to the ThronomedICE Railway API and ca
 
 The current `app.json` still contains a placeholder EAS project ID. The iOS and Android Firebase configuration files are also absent from this repository and are required by the current Expo configuration. Until the real project ID and those files are supplied to the build environment, EAS cannot produce the signed app packages.
 
+New sessions store the bearer token in iOS Keychain / Android Keystore through `expo-secure-store`. On first startup, a legacy token in AsyncStorage is moved to secure storage and then removed. Rebuild the native projects after adding this plugin, and include sign-in, upgrade migration, and sign-out in device acceptance.
+
 Before sharing an APK or IPA, test account creation/login, each supported BLE device, reconnection, profile switching, permissions, payment return, and push-notification behavior on physical Android and iOS devices. The current source code alone is not evidence that a device protocol or release build works.
 
 The Railway API URL is set at runtime in the app’s Settings screen.

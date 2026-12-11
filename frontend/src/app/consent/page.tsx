@@ -38,7 +38,7 @@ export default function ConsentPage() {
   useEffect(() => {
     const rawPatient = localStorage.getItem('medice_patient');
     const rawGuardian = localStorage.getItem('medice_guardian');
-    if (!rawPatient || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
+    if (!rawPatient || !localStorage.getItem('medice_session_active')) { router.replace('/login'); return; }
     const currentPatient = JSON.parse(rawPatient);
     const currentGuardian = rawGuardian ? JSON.parse(rawGuardian) : null;
     setPatient(currentPatient); setGuardian(currentGuardian);

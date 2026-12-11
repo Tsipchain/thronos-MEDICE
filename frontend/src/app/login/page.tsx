@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { clearSession, login, setActivePatient } from '@/lib/api';
+import { login, setActivePatient, setPatientSessionHint } from '@/lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,9 +17,8 @@ export default function LoginPage() {
     setError('');
     setBusy(true);
     try {
-      clearSession();
       const data = await login(email.trim(), password);
-      localStorage.setItem('medice_access_token', data.access_token);
+      setPatientSessionHint();
       localStorage.setItem('medice_guardian', JSON.stringify({ id: data.guardian_id, name: data.name, email: data.email }));
       setResponse(data);
       if (data.patients.length === 1) await choosePatient(data, data.patients[0]);
