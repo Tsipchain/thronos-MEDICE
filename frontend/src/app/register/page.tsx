@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { registerGuardianAndPatient } from '@/lib/api';
+import { registerGuardianAndPatient, setPatientSessionHint } from '@/lib/api';
 
 function isMinor(birthDate: string): boolean {
   if (!birthDate) return false;
@@ -70,7 +70,7 @@ export default function RegisterPage() {
         },
       });
       const patient = response.patients.find((row: any) => row.id === response.patient_id) || response.patients[0];
-      localStorage.setItem('medice_access_token', response.access_token);
+      setPatientSessionHint();
       localStorage.setItem('medice_guardian', JSON.stringify({ id: response.guardian_id, name: response.name, email: response.email }));
       localStorage.setItem('medice_patient', JSON.stringify(patient));
       router.replace('/dashboard');

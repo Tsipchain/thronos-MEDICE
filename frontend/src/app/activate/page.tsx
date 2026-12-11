@@ -31,7 +31,7 @@ function ActivateContent() {
   const handleActivate = async () => {
     const g = localStorage.getItem('medice_guardian');
     const p = localStorage.getItem('medice_patient');
-    if (!g || !p || !localStorage.getItem('medice_access_token')) { router.replace('/login'); return; }
+    if (!g || !p || !localStorage.getItem('medice_session_active')) { router.replace('/login'); return; }
     const guardian = JSON.parse(g);
     const patient = JSON.parse(p);
     setPatientName(patient.name || '');
