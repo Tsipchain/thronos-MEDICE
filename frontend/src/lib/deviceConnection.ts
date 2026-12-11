@@ -12,10 +12,25 @@ const GENIAL_T31_NAME = 'genial t31';
 
 export type BleDevice = { deviceId: string; name?: string; uuids?: string[]; profile?: string; note?: string };
 
-function requireNativeBle() {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    throw new Error('Η σύνδεση Bluetooth απαιτεί την εγκατεστημένη εφαρμογή ThronomedICE. Το PWA σε browser δεν παρέχει σταθερή πρόσβαση BLE, ειδικά στο iPhone.');
+export type BleAvailability = 'native' | 'web' | 'insecure' | 'unsupported';
+
+type BleMode = Extract<BleAvailability, 'native' | 'web'>;
+const webDevices = new Map<string, any>();
+
+export function getBleAvailability(): BleAvailability {
+  if (typeof window === 'undefined') return 'unsupported';
+  if (Capacitor.isNativePlatform()) return 'native';
+  if (!window.isSecureContext) return 'insecure';
+  return typeof (navigator as any).bluetooth?.requestDevice === 'function' ? 'web' : 'unsupported';
+}
+
+function requireBleMode(): BleMode {
+  const availability = getBleAvailability();
+  if (availability === 'native' || availability === 'web') return availability;
+  if (availability === 'insecure') {
+    throw new Error('Η σύνδεση Bluetooth από browser απαιτεί ασφαλή σύνδεση HTTPS.');
   }
+  throw new Error('Το Web Bluetooth δεν είναι διαθέσιμο σε αυτόν τον browser. Σε iPhone χρησιμοποίησε την native εφαρμογή· σε Android άνοιξε το MEDICE με Chrome ή χρησιμοποίησε την native εφαρμογή.');
 }
 
 function normalizeUuid(uuid: string) {
@@ -24,7 +39,18 @@ function normalizeUuid(uuid: string) {
 }
 
 export async function scanDevices(): Promise<BleDevice[]> {
-  requireNativeBle();
+  const mode = requireBleMode();
+  if (mode === 'web') {
+    const bluetooth = (navigator as any).bluetooth;
+    const device = await bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [HTS, BATT_SVC, THRONOMEDICE_SVC],
+    });
+    if (!device?.id) return [];
+    webDevices.set(device.id, device);
+    return [{ deviceId: device.id, name: device.name || 'Bluetooth device', uuids: [] }];
+  }
+
   await BleClient.initialize();
   const found = new Map<string, BleDevice>();
   await BleClient.requestLEScan({ services: [], allowDuplicates: false, scanMode: ScanMode.SCAN_MODE_BALANCED }, result => {
@@ -36,31 +62,58 @@ export async function scanDevices(): Promise<BleDevice[]> {
       uuids: result.uuids || [],
     });
   });
-  await new Promise(resolve => setTimeout(resolve, 6000));
-  await BleClient.stopLEScan();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 6000));
+  } finally {
+    await BleClient.stopLEScan().catch(() => {});
+  }
   return [...found.values()];
 }
 
 export async function connectDevice(deviceId: string) {
-  requireNativeBle();
-  await BleClient.connect(deviceId);
+  const mode = requireBleMode();
+  if (mode === 'native') {
+    await BleClient.connect(deviceId);
+  } else {
+    const device = webDevices.get(deviceId);
+    if (!device?.gatt) throw new Error('Η συσκευή έληξε από την επιλογή Bluetooth. Πάτησε ξανά «Επιλογή συσκευής».');
+    await device.gatt.connect();
+  }
   return { status: 'connected', deviceId };
 }
 
 export async function disconnectDevice(deviceId: string) {
-  if (!deviceId || typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
-  await BleClient.disconnect(deviceId).catch(() => {});
+  if (!deviceId || typeof window === 'undefined') return;
+  if (Capacitor.isNativePlatform()) {
+    await BleClient.disconnect(deviceId).catch(() => {});
+    return;
+  }
+  const device = webDevices.get(deviceId);
+  if (device?.gatt?.connected) device.gatt.disconnect();
+  webDevices.delete(deviceId);
 }
 
 export async function discoverDeviceProfile(deviceId: string, deviceName = '') {
-  requireNativeBle();
-  const services = await BleClient.getServices(deviceId);
+  const mode = requireBleMode();
+  let services: any[];
+  if (mode === 'native') {
+    services = await BleClient.getServices(deviceId);
+  } else {
+    const device = webDevices.get(deviceId);
+    if (!device?.gatt) throw new Error('Δεν βρέθηκε η επιλεγμένη συσκευή Bluetooth. Κάνε νέα επιλογή.');
+    const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+    const primaryServices = await server.getPrimaryServices();
+    services = await Promise.all(primaryServices.map(async (service: any) => ({
+      uuid: service.uuid,
+      characteristics: await service.getCharacteristics(),
+    })));
+  }
   const uuids: string[] = services.map(service => normalizeUuid(service.uuid || ''));
   let temperatureService: string | null = null;
   let temperatureCharacteristic: string | null = null;
   for (const service of services) {
     const chars = service.characteristics || [];
-    const measurement = chars.find(characteristic => {
+    const measurement = chars.find((characteristic: any) => {
       const uuid = normalizeUuid(characteristic.uuid || '');
       return uuid === TEMP_MEAS || uuid === THRONOMEDICE_TEMP ||
         (deviceName.toLowerCase().includes(GENIAL_T31_NAME) && uuid.includes('temp'));
@@ -115,9 +168,19 @@ function parseGenialT31(data: Uint8Array): number {
 }
 
 export async function readBatteryLevel(deviceId: string) {
-  requireNativeBle();
-  const result = await BleClient.read(deviceId, BATT_SVC, BATT_LVL).catch(() => null);
-  return result?.getUint8(0) ?? null;
+  if (getBleAvailability() === 'native') {
+    const result = await BleClient.read(deviceId, BATT_SVC, BATT_LVL).catch(() => null);
+    return result?.getUint8(0) ?? null;
+  }
+  try {
+    const device = webDevices.get(deviceId);
+    if (!device?.gatt?.connected) return null;
+    const service = await device.gatt.getPrimaryService(BATT_SVC);
+    const characteristic = await service.getCharacteristic(BATT_LVL);
+    return (await characteristic.readValue()).getUint8(0);
+  } catch {
+    return null;
+  }
 }
 
 async function saveReading(patientId: number, deviceId: string, reading: any) {
@@ -145,7 +208,7 @@ export async function subscribeTemperature(
   onReading: (value: any) => void,
   profile?: any,
 ) {
-  requireNativeBle();
+  const mode = requireBleMode();
   const discovered = profile ? (typeof profile === 'string' ? { profile } : profile) : await discoverDeviceProfile(deviceId, deviceName);
   if (!['thronomedice-json', 'standard_health_thermometer', 'thermodoc-ieee11073', 'genial-t31-temperature'].includes(discovered.profile)) {
     throw new Error('Η συσκευή δεν εκθέτει ακόμη υποστηριζόμενο προφίλ μέτρησης. Δεν θα αποθηκευτούν δεδομένα μέχρι να προστεθεί ο πραγματικός αποκωδικοποιητής της.');
@@ -154,7 +217,7 @@ export async function subscribeTemperature(
   const service = isThronomedICE ? THRONOMEDICE_SVC : (discovered.temperatureService || HTS);
   const characteristic = isThronomedICE ? THRONOMEDICE_TEMP : (discovered.temperatureCharacteristic || TEMP_MEAS);
 
-  await BleClient.startNotifications(deviceId, service, characteristic, async value => {
+  const handleValue = async (value: DataView | Uint8Array | string | null | undefined) => {
     try {
       if (!value) return;
       let reading: any;
@@ -178,9 +241,31 @@ export async function subscribeTemperature(
     } catch (error: any) {
       onReading({ source: 'bluetooth', error: error?.message || 'Could not read the device value.' });
     }
-  });
+  };
+
+  if (mode === 'native') {
+    await BleClient.startNotifications(deviceId, service, characteristic, handleValue);
+    return async () => {
+      await BleClient.stopNotifications(deviceId, service, characteristic).catch(() => {});
+    };
+  }
+
+  const device = webDevices.get(deviceId);
+  if (!device?.gatt) throw new Error('Δεν βρέθηκε η επιλεγμένη συσκευή Bluetooth. Κάνε νέα επιλογή.');
+  const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
+  const gattService = await server.getPrimaryService(service);
+  const gattCharacteristic = await gattService.getCharacteristic(characteristic);
+  const listener = (event: any) => { void handleValue(event.target?.value); };
+  gattCharacteristic.addEventListener('characteristicvaluechanged', listener);
+  try {
+    await gattCharacteristic.startNotifications();
+  } catch (error) {
+    gattCharacteristic.removeEventListener('characteristicvaluechanged', listener);
+    throw error;
+  }
   return async () => {
-    await BleClient.stopNotifications(deviceId, service, characteristic).catch(() => {});
+    gattCharacteristic.removeEventListener('characteristicvaluechanged', listener);
+    await gattCharacteristic.stopNotifications().catch(() => {});
   };
 }
 
