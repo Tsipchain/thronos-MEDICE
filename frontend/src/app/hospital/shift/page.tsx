@@ -80,6 +80,7 @@ export default function HospitalShiftPage() {
   const [eventType, setEventType] = useState<'measurement_reviewed' | 'intervention' | 'handover_note'>('measurement_reviewed');
   const [readingId, setReadingId] = useState('');
   const [eventDetails, setEventDetails] = useState('');
+  const [eventOccurredAt, setEventOccurredAt] = useState(() => localDateTimeValue());
   const [recordType, setRecordType] = useState('nursing_note');
   const [recordForm, setRecordForm] = useState<Record<string, string>>(() => emptyClinicalForm('nursing_note'));
   const [recordOccurredAt, setRecordOccurredAt] = useState(() => localDateTimeValue());
@@ -107,6 +108,13 @@ export default function HospitalShiftPage() {
 
   const recordOptions = useMemo(() => staff?.role === 'doctor' ? doctorRecords : nurseRecords, [staff?.role]);
   const canWriteClinical = Boolean(selected?.allowed_scopes.includes('clinical_records'));
+  const allowedEventTypes = useMemo(() => {
+    const scopes = selected?.allowed_scopes || [];
+    const options: Array<typeof eventType> = [];
+    if (scopes.includes('vitals') || scopes.includes('care_summary')) options.push('measurement_reviewed');
+    if (scopes.includes('clinical_records')) options.push('intervention', 'handover_note');
+    return options;
+  }, [selected]);
 
   useEffect(() => {
     if (!recordOptions.includes(recordType)) {
@@ -115,6 +123,10 @@ export default function HospitalShiftPage() {
       setRecordForm(emptyClinicalForm(nextType));
     }
   }, [recordOptions, recordType]);
+
+  useEffect(() => {
+    if (allowedEventTypes.length && !allowedEventTypes.includes(eventType)) setEventType(allowedEventTypes[0]);
+  }, [allowedEventTypes, eventType]);
 
   async function beginShift() {
     setBusy(true); setError(''); setMessage('');
@@ -158,15 +170,16 @@ export default function HospitalShiftPage() {
 
   async function saveEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!shift || !selected) return;
+    if (!shift || !selected || !allowedEventTypes.includes(eventType)) return;
     setBusy(true); setError(''); setMessage('');
     try {
       await createHospitalShiftEvent(shift.id, {
         patient_id: selected.patient_id, event_type: eventType,
         related_reading_id: eventType === 'measurement_reviewed' ? Number(readingId) : undefined,
+        occurred_at: new Date(eventOccurredAt).toISOString(),
         details: eventDetails || undefined,
       });
-      setEventDetails(''); await selectPatient(selected); setMessage('Η ενέργεια καταγράφηκε με χρήστη και χρόνο.');
+      setEventDetails(''); setEventOccurredAt(localDateTimeValue()); await selectPatient(selected); setMessage('Η ενέργεια καταγράφηκε με χρήστη και χρόνο.');
     } catch (reason: any) { setError(reason?.message || 'Δεν καταγράφηκε η ενέργεια.'); }
     finally { setBusy(false); }
   }
@@ -223,7 +236,7 @@ export default function HospitalShiftPage() {
         <section className="space-y-4">
           {!selected ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Επίλεξε ασθενή από τη βάρδια για να δεις το ιστορικό ενεργειών ή να προσθέσεις εγγραφή.</div> : <>
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs uppercase tracking-wide text-slate-500">Επιλεγμένος ασθενής</p><h2 className="text-xl font-bold text-slate-950">{selected.name}</h2></div><span className="text-xs text-slate-500">Δικαιώματα: {selected.allowed_scopes.join(', ')}</span></div>
-              <form onSubmit={saveEvent} className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Ενέργεια<select value={eventType} onChange={event => setEventType(event.target.value as typeof eventType)} className={inputClass}><option value="measurement_reviewed">Έλεγχος καταγεγραμμένης μέτρησης</option><option value="intervention">Παρέμβαση</option><option value="handover_note">Παράδοση βάρδιας</option></select></label>{eventType === 'measurement_reviewed' && <label className="text-sm font-medium text-slate-700">Μέτρηση<select required value={readingId} onChange={event => setReadingId(event.target.value)} className={inputClass}><option value="">Επίλεξε αποθηκευμένη μέτρηση</option>{(selected.reading_history || []).map(reading => <option key={reading.id} value={reading.id}>{reading.timestamp ? new Date(reading.timestamp).toLocaleString('el-GR') : 'Χωρίς χρόνο'} · {reading.temperature.toFixed(1)}°C</option>)}</select></label>}<label className="text-sm font-medium text-slate-700 sm:col-span-2">Σημείωση ενεργείας (προαιρετική για έλεγχο μέτρησης)<textarea value={eventDetails} onChange={event => setEventDetails(event.target.value)} maxLength={1000} className={`${inputClass} min-h-20`} /></label><button disabled={busy || !shift} className="rounded-lg bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2">Καταχώριση ενέργειας</button></form>
+              {allowedEventTypes.length ? <form onSubmit={saveEvent} className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Ενέργεια<select value={eventType} onChange={event => setEventType(event.target.value as typeof eventType)} className={inputClass}>{allowedEventTypes.map(type => <option key={type} value={type}>{eventLabels[type]}</option>)}</select></label>{eventType === 'measurement_reviewed' && <label className="text-sm font-medium text-slate-700">Μέτρηση<select required value={readingId} onChange={event => setReadingId(event.target.value)} className={inputClass}><option value="">Επίλεξε αποθηκευμένη μέτρηση</option>{(selected.reading_history || []).map(reading => <option key={reading.id} value={reading.id}>{reading.timestamp ? new Date(reading.timestamp).toLocaleString('el-GR') : 'Χωρίς χρόνο'} · {reading.temperature.toFixed(1)}°C</option>)}</select></label>}<label className="text-sm font-medium text-slate-700">Χρόνος ενέργειας (τοπική ώρα)<input required type="datetime-local" value={eventOccurredAt} onChange={event => setEventOccurredAt(event.target.value)} className={inputClass}/></label><label className="text-sm font-medium text-slate-700 sm:col-span-2">Σημείωση ενέργειας{eventType === 'measurement_reviewed' ? ' (προαιρετική)' : ''}<textarea required={eventType !== 'measurement_reviewed'} value={eventDetails} onChange={event => setEventDetails(event.target.value)} maxLength={1000} className={`${inputClass} min-h-20`} /></label><button disabled={busy || !shift || (eventType === 'measurement_reviewed' && !(selected.reading_history || []).length)} className="rounded-lg bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2">Καταχώριση ενέργειας</button></form> : <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Η συγκατάθεση δεν επιτρέπει καταχώριση μέτρησης ή νοσηλευτικής ενέργειας σε αυτό το προφίλ.</p>}
             </section>
 
             {canWriteClinical ? <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Κλινική εγγραφή · κρυπτογραφημένη αποθήκευση</h2><form onSubmit={saveRecord} className="mt-3 space-y-3"><label className="block text-sm font-medium text-slate-700">Τύπος εγγραφής<select value={recordType} onChange={event => { const nextType = event.target.value; setRecordType(nextType); setRecordForm(emptyClinicalForm(nextType)); }} className={inputClass}>{recordOptions.map(type => <option key={type} value={type}>{recordLabels[type]}</option>)}</select></label><div className="grid gap-3 sm:grid-cols-2">{clinicalFields[recordType].map(({ key, kind }) => <label key={key} className={`block text-sm font-medium text-slate-700 ${kind === 'textarea' ? 'sm:col-span-2' : ''}`}>{clinicalFieldLabels[key]}{kind === 'textarea' ? <textarea required value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} maxLength={4000} className={`${inputClass} min-h-24`} /> : key === 'reading_id' ? <select required value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} className={inputClass}><option value="">Επίλεξε αποθηκευμένη μέτρηση</option>{(selected.reading_history || []).map(reading => <option key={reading.id} value={reading.id}>{reading.timestamp ? new Date(reading.timestamp).toLocaleString('el-GR') : 'Χωρίς χρόνο'} · {reading.temperature.toFixed(1)}°C</option>)}</select> : key === 'order_record_id' ? <select required value={recordForm[key] || ''} onChange={event => { const orderId = event.target.value; const order = records.find(item => item.id === Number(orderId) && item.record_type === 'medication_order'); setRecordForm(current => ({ ...current, order_record_id: orderId, medication: String(order?.content.medication || ''), dose: String(order?.content.dose || '') })); }} className={inputClass}><option value="">Επίλεξε εγκεκριμένη ιατρική εντολή</option>{records.filter(item => item.record_type === 'medication_order').map(order => <option key={order.id} value={order.id}>#{order.id} · {String(order.content.medication || 'Αγωγή')} · {String(order.content.dose || '')}</option>)}</select> : <input required type={kind === 'datetime' ? 'datetime-local' : 'text'} value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} maxLength={kind === 'datetime' ? undefined : 500} className={inputClass} />}</label>)}</div>{recordType !== 'medication_administration' && <label className="block text-sm font-medium text-slate-700">Χρόνος συμβάντος (τοπική ώρα)<input required type="datetime-local" value={recordOccurredAt} onChange={event => setRecordOccurredAt(event.target.value)} className={inputClass}/></label>}{recordType === 'medication_administration' && <p className="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900">Η καταχώριση επιτρέπεται μόνο για ιατρική εντολή του ίδιου ασθενούς. Ο χρόνος χορήγησης καταγράφεται ως χρόνος συμβάντος.</p>}{recordType === 'measurement_observation' && !(selected.reading_history || []).length && <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Δεν υπάρχουν αποθηκευμένες μετρήσεις για σύνδεση με την παρατήρηση.</p>}<p className="text-xs leading-5 text-slate-500">Η εφαρμογή δεν επιβεβαιώνει ιατρική ορθότητα ούτε αντικαθιστά HIS/EMR. Οι εγγραφές αποθηκεύονται ως χρονολογημένες προσθήκες.</p><button disabled={busy || (recordType === 'measurement_observation' && !(selected.reading_history || []).length) || (recordType === 'medication_administration' && !records.some(item => item.record_type === 'medication_order'))} className="w-full rounded-lg bg-cyan-900 px-4 py-3 font-semibold text-white disabled:opacity-50">Προσθήκη στον φάκελο</button></form></section> : <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Η συγκατάθεση αυτού του ασθενούς δεν περιλαμβάνει τον κλινικό φάκελο. Διαθέσιμη είναι μόνο η καταγραφή συμβάντων που αντιστοιχεί στα ενεργά δικαιώματα.</div>}
