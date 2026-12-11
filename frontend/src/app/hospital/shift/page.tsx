@@ -165,7 +165,7 @@ export default function HospitalShiftPage() {
     try {
       await assignPatientToShift(shift.id, lookup.patient_id);
       const assigned = { patient_id: lookup.patient_id, name: lookup.name, allowed_scopes: lookup.allowed_scopes || [] };
-      setLookup(null); await refresh(); await selectPatient(assigned); setMessage('Ο ασθενής ανατέθηκε στη βάρδια.');
+      setHandover(null); setLookup(null); await refresh(); await selectPatient(assigned); setMessage('Ο ασθενής ανατέθηκε στη βάρδια.');
     } catch (reason: any) { setError(reason?.message || 'Δεν έγινε η ανάθεση.'); }
     finally { setBusy(false); }
   }
@@ -196,7 +196,7 @@ export default function HospitalShiftPage() {
         occurred_at: new Date(eventOccurredAt).toISOString(),
         details: eventDetails || undefined,
       });
-      setEventDetails(''); setEventOccurredAt(localDateTimeValue()); await selectPatient(selected); setMessage('Η ενέργεια καταγράφηκε με χρήστη και χρόνο.');
+      setHandover(null); setEventDetails(''); setEventOccurredAt(localDateTimeValue()); await selectPatient(selected); setMessage('Η ενέργεια καταγράφηκε με χρήστη και χρόνο.');
     } catch (reason: any) { setError(reason?.message || 'Δεν καταγράφηκε η ενέργεια.'); }
     finally { setBusy(false); }
   }
