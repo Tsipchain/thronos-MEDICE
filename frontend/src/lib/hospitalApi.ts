@@ -171,7 +171,7 @@ export const endHospitalShift = (shiftId: number) =>
   request(`/hospital/shifts/${shiftId}/end`, { method: 'POST' });
 export const createHospitalShiftEvent = (shiftId: number, payload: {
   patient_id: number; event_type: 'measurement_reviewed' | 'intervention' | 'handover_note';
-  related_reading_id?: number; details?: string;
+  related_reading_id?: number; occurred_at?: string; details?: string;
 }) => request(`/hospital/shifts/${shiftId}/events`, { method: 'POST', body: JSON.stringify(payload) });
 export const getHospitalShiftEvents = (shiftId: number, patientId: number) =>
   request<HospitalShiftEvent[]>(`/hospital/shifts/${shiftId}/patients/${patientId}/events`);
