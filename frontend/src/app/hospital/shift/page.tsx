@@ -9,11 +9,13 @@ import {
   endHospitalShift,
   getCurrentHospitalShift,
   getHospitalClinicalRecords,
+  getHospitalAlerts,
   getHospitalMe,
   getHospitalPatientSummary,
   getHospitalShiftEvents,
   getHospitalToken,
   HospitalClinicalRecord,
+  HospitalAlert,
   HospitalShift,
   HospitalShiftEvent,
   HospitalStaff,
@@ -24,6 +26,18 @@ import {
 import { clearHospitalSession } from '@/lib/hospitalApi';
 
 type SelectedPatient = { patient_id: number; name: string; allowed_scopes: string[]; reading_history?: Array<{ id: number; temperature: number; timestamp: string | null }> };
+type HandoverPatient = {
+  patient_id: number;
+  name: string;
+  assigned_at: string;
+  allowed_scopes: string[];
+  reading_history?: Array<{
+    id: number; temperature: number; spo2: number | null; bpm: number | null;
+    systolic: number | null; diastolic: number | null; timestamp: string | null;
+  }>;
+  active_alerts: HospitalAlert[];
+  events: HospitalShiftEvent[];
+};
 
 const nurseRecords = ['nursing_note', 'measurement_observation', 'medication_administration'];
 const doctorRecords = ['admission', 'diagnosis', 'infection', 'medication_order', 'lab_result', 'diagnostic_result', 'medical_note'];
@@ -87,6 +101,9 @@ export default function HospitalShiftPage() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [handoverBusy, setHandoverBusy] = useState(false);
+  const [handover, setHandover] = useState<HandoverPatient[] | null>(null);
+  const [handoverGeneratedAt, setHandoverGeneratedAt] = useState('');
 
   const refresh = useCallback(async () => {
     try {
@@ -211,16 +228,81 @@ export default function HospitalShiftPage() {
   async function closeShift() {
     if (!shift || !window.confirm('Να κλείσει η βάρδια και να αποδεσμευτούν οι ασθενείς;')) return;
     setBusy(true); setError('');
-    try { await endHospitalShift(shift.id); setSelected(null); setEvents([]); setRecords([]); await refresh(); setMessage('Η βάρδια έκλεισε και οι αναθέσεις αποδεσμεύτηκαν.'); }
+    try { await endHospitalShift(shift.id); setSelected(null); setEvents([]); setRecords([]); setHandover(null); await refresh(); setMessage('Η βάρδια έκλεισε και οι αναθέσεις αποδεσμεύτηκαν.'); }
     catch (reason: any) { setError(reason?.message || 'Δεν έκλεισε η βάρδια.'); }
     finally { setBusy(false); }
   }
 
-  return <main className="min-h-screen bg-slate-100 px-3 py-4 sm:px-6 sm:py-7">
-    <div className="mx-auto max-w-7xl">
+  async function prepareHandover() {
+    if (!shift || shift.patients.length === 0) return;
+    setHandoverBusy(true); setError(''); setMessage(''); setHandover(null);
+    try {
+      const [patients, activeAlerts] = await Promise.all([
+        Promise.all(shift.patients.map(async patient => {
+          const [summary, patientEvents] = await Promise.all([
+            getHospitalPatientSummary(patient.patient_id),
+            getHospitalShiftEvents(shift.id, patient.patient_id),
+          ]);
+          return {
+            patient_id: patient.patient_id,
+            name: summary.name,
+            assigned_at: patient.assigned_at,
+            allowed_scopes: summary.allowed_scopes,
+            reading_history: summary.reading_history,
+            events: patientEvents,
+          };
+        })),
+        getHospitalAlerts(),
+      ]);
+      setHandover(patients.map(patient => ({
+        ...patient,
+        active_alerts: activeAlerts.filter(alert => alert.patient_id === patient.patient_id),
+      })));
+      setHandoverGeneratedAt(new Date().toISOString());
+      setMessage('Η σύνοψη παράδοσης ετοιμάστηκε.');
+    } catch (reason: any) {
+      setError(reason?.message || 'Δεν ετοιμάστηκε η σύνοψη. Έλεγξε τη σύνδεση και την ενεργή συγκατάθεση.');
+    } finally { setHandoverBusy(false); }
+  }
+
+  return (
+  <main className="min-h-screen bg-slate-100 px-3 py-4 sm:px-6 sm:py-7 print:bg-white print:px-0 print:py-0">
+    {handover && shift && <section className="mx-auto mb-5 max-w-5xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:mb-0 print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div><h2 className="text-xl font-bold text-slate-950">Σύνοψη παράδοσης βάρδιας</h2><p className="text-sm text-slate-600">{handover.length} ασθενείς · δημιουργήθηκε {new Date(handoverGeneratedAt).toLocaleString('el-GR')}</p></div>
+        <div className="flex gap-2"><button onClick={() => window.print()} className="rounded-lg bg-cyan-900 px-4 py-2.5 font-semibold text-white">Εκτύπωση / αποθήκευση PDF</button><button onClick={() => setHandover(null)} className="rounded-lg border border-slate-300 px-4 py-2.5 font-semibold text-slate-700">Κλείσιμο</button></div>
+      </div>
+      <header className="mb-5 hidden border-b border-slate-300 pb-3 print:block">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">MEDICE · Νοσοκομειακή λειτουργία</p>
+        <h1 className="mt-1 text-2xl font-bold text-slate-950">Σύνοψη παράδοσης βάρδιας</h1>
+        <p className="mt-1 text-sm text-slate-700">Υπεύθυνος: {shift.responsible_staff_name || staff?.name || '—'} · Έναρξη: {new Date(shift.started_at).toLocaleString('el-GR')} · Δημιουργία: {new Date(handoverGeneratedAt).toLocaleString('el-GR')}</p>
+      </header>
+      <p className="mb-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-950 print:border print:border-amber-300 print:bg-white">Οι μετρήσεις και οι ενέργειες παρατίθενται όπως καταγράφηκαν. Το νοσοκομείο δεν έχει ορίσει εγκεκριμένο πρόγραμμα μετρήσεων μέσα στην εφαρμογή· η σύνοψη δεν χαρακτηρίζει μετρήσεις ως καθυστερημένες ή παραλειφθείσες.</p>
+      <div className="space-y-4">{handover.map(patient => {
+        const hasVitalsScope = patient.allowed_scopes.includes('vitals') || patient.allowed_scopes.includes('care_summary');
+        const latest = patient.reading_history?.[0];
+        const vitalValues = latest ? [
+          `Θερμοκρασία ${latest.temperature.toFixed(1)}°C`,
+          latest.spo2 === null ? null : `SpO₂ ${latest.spo2}%`,
+          latest.bpm === null ? null : `Σφύξεις ${latest.bpm}/min`,
+          latest.systolic === null || latest.diastolic === null ? null : `Πίεση ${latest.systolic}/${latest.diastolic}`,
+        ].filter((value): value is string => value !== null).join(' · ') : '';
+        return <article key={patient.patient_id} className="break-inside-avoid rounded-xl border border-slate-200 p-4 print:rounded-none print:border-slate-400">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-2 print:border-slate-300"><h2 className="text-lg font-bold text-slate-950">{patient.name}</h2><span className="text-xs text-slate-600">Ανάθεση: {new Date(patient.assigned_at).toLocaleString('el-GR')}</span></div>
+          <h3 className="mt-3 text-sm font-semibold text-slate-800">Τελευταία αποθηκευμένη μέτρηση</h3>
+          {!hasVitalsScope ? <p className="mt-1 text-sm text-slate-600">Οι μετρήσεις δεν περιλαμβάνονται στο πεδίο συγκατάθεσης.</p> : latest ? <p className="mt-1 text-sm text-slate-800">{latest.timestamp ? new Date(latest.timestamp).toLocaleString('el-GR') : 'Χωρίς καταγεγραμμένο χρόνο'} · {vitalValues}</p> : <p className="mt-1 text-sm text-slate-600">Δεν βρέθηκε αποθηκευμένη μέτρηση.</p>}
+          <h3 className="mt-3 text-sm font-semibold text-slate-800">Ενεργές ειδοποιήσεις</h3>
+          {patient.active_alerts.length === 0 ? <p className="mt-1 text-sm text-slate-600">Δεν υπάρχουν ενεργές ειδοποιήσεις.</p> : <ul className="mt-1 space-y-1">{patient.active_alerts.map(alert => <li key={alert.id} className="text-sm text-slate-800"><strong>{alert.type === 'temperature_observation' ? 'Παρατήρηση θερμοκρασίας' : alert.type}</strong> · {alert.value_celsius.toFixed(1)}°C · {alert.status === 'acknowledged' ? 'Επιβεβαιωμένη' : 'Αναμένει επιβεβαίωση'} · {new Date(alert.created_at).toLocaleString('el-GR')}<span className="block text-xs text-slate-600">Κατάσταση ειδοποίησης: {alert.notification_status === 'provider_accepted' ? 'ο πάροχος αποδέχτηκε το αίτημα (δεν επιβεβαιώνει παραλαβή)' : alert.notification_status === 'failed' ? 'αποτυχία αποστολής' : alert.notification_status === 'queued' ? 'σε αναμονή αποστολής' : alert.notification_status === 'attempted' ? 'στάλθηκε αίτημα' : 'χωρίς επιβεβαιωμένη αποστολή'}</span></li>)}</ul>}
+          <h3 className="mt-3 text-sm font-semibold text-slate-800">Καταγεγραμμένες ενέργειες βάρδιας</h3>
+          {patient.events.length === 0 ? <p className="mt-1 text-sm text-slate-600">Δεν υπάρχουν ενέργειες καταγεγραμμένες στη βάρδια.</p> : <ul className="mt-1 space-y-1">{patient.events.map(item => <li key={item.id} className="text-sm text-slate-800"><strong>{eventLabels[item.event_type] || item.event_type}</strong> · {item.staff_name || `#${item.staff_id}`} · {new Date(item.occurred_at).toLocaleString('el-GR')}{item.details ? <span className="block whitespace-pre-wrap pl-2 text-slate-600">{item.details}</span> : null}</li>)}</ul>}
+        </article>;
+      })}</div>
+      <p className="mt-4 border-t border-slate-200 pt-3 text-xs text-slate-500 print:border-slate-400">Η σύνοψη περιέχει προστατευμένα δεδομένα. Εκτύπωσε ή αποθήκευσέ την μόνο σε εγκεκριμένο χώρο και σύμφωνα με τις διαδικασίες του νοσοκομείου.</p>
+    </section>}
+    <div className="mx-auto max-w-7xl print:hidden">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
         <div><Link href="/hospital/worklist" className="text-sm font-semibold text-cyan-800">← Νοσοκομειακή λίστα</Link><h1 className="mt-1 text-2xl font-bold text-slate-950">Βάρδια & φάκελος ασθενούς</h1><p className="text-sm text-slate-500">{staff?.name || 'Φόρτωση'} · {staff?.role || ''}</p></div>
-        {!shift ? <button onClick={beginShift} disabled={busy} className="rounded-xl bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50">Έναρξη βάρδιας</button> : <div className="flex items-center gap-2"><span className="rounded-full bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">Βάρδια από {new Date(shift.started_at).toLocaleTimeString('el-GR')}</span><button onClick={closeShift} disabled={busy} className="rounded-xl border border-red-300 px-4 py-3 text-sm font-semibold text-red-800 disabled:opacity-50">Κλείσιμο βάρδιας</button></div>}
+        {!shift ? <button onClick={beginShift} disabled={busy} className="rounded-xl bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50">Έναρξη βάρδιας</button> : <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">Βάρδια από {new Date(shift.started_at).toLocaleTimeString('el-GR')}</span><button onClick={prepareHandover} disabled={busy || handoverBusy || shift.patients.length === 0} className="rounded-xl bg-cyan-900 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{handoverBusy ? 'Σύνταξη σύνοψης…' : 'Σύνοψη παράδοσης'}</button><button onClick={closeShift} disabled={busy || handoverBusy} className="rounded-xl border border-red-300 px-4 py-3 text-sm font-semibold text-red-800 disabled:opacity-50">Κλείσιμο βάρδιας</button></div>}
       </header>
 
       <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950"><strong>Συνθετικό περιβάλλον αξιολόγησης.</strong> Τα κλινικά στοιχεία χρειάζονται ενεργή συγκατάθεση `clinical_records`, επιβεβαιωμένη πρόσβαση και κλειδί κρυπτογράφησης. Μην εισάγεις πραγματικά δεδομένα ασθενών. Οι εγγραφές είναι προσθήκες με χρονική σήμανση· διορθώσεις γίνονται ως νέα εγγραφή.</div>
@@ -247,7 +329,8 @@ export default function HospitalShiftPage() {
         </section>
       </div>
     </div>
-  </main>;
+  </main>
+  );
 }
 
 const inputClass = 'mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5';
