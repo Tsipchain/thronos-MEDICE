@@ -185,7 +185,7 @@ export function APIProvider({ children }: { children: React.ReactNode }) {
       feverHistory, lastBpLevel, authHeaders,
       registerAccount, loginAccount, logout,
       createPatient, postReading, postAntipyretic,
-      fetchPatients, setActivePatient, validateHealthId, saveHealthId, registerDevice, createCheckoutSession, logout,
+      fetchPatients, setActivePatient, validateHealthId, saveHealthId, registerDevice, createCheckoutSession,
     }}>
       {children}
     </APIContext.Provider>
