@@ -34,18 +34,39 @@ const recordLabels: Record<string, string> = {
   medical_note: 'Ιατρική σημείωση', nursing_note: 'Νοσηλευτική σημείωση',
   measurement_observation: 'Παρατήρηση μέτρησης',
 };
-const recordExamples: Record<string, Record<string, string>> = {
-  admission: { reason: 'συνθετικό παράδειγμα', diagnosis: 'εκκρεμεί αξιολόγηση' },
-  diagnosis: { diagnosis: 'συνθετικό παράδειγμα' },
-  infection: { condition: 'συνθετικό παράδειγμα' },
-  medication_order: { medication: 'συνθετικό παράδειγμα', dose: '—', route: '—', frequency: '—' },
-  medication_administration: { order_record_id: '1', medication: 'συνθετικό παράδειγμα', dose: '—', administered_at: '2026-01-01T10:00:00Z' },
-  lab_result: { test: 'συνθετικό παράδειγμα', result: '—', units: '—' },
-  diagnostic_result: { examination: 'συνθετικό παράδειγμα', result: '—' },
-  medical_note: { text: 'Συνθετικό παράδειγμα. Μην εισάγεις πραγματικά δεδομένα σε δοκιμές.' },
-  nursing_note: { text: 'Συνθετικό παράδειγμα. Μην εισάγεις πραγματικά δεδομένα σε δοκιμές.' },
-  measurement_observation: { reading_id: '1', note: 'Συνθετικό παράδειγμα' },
+const eventLabels: Record<string, string> = {
+  measurement_reviewed: 'Έλεγχος μέτρησης', intervention: 'Παρέμβαση',
+  handover_note: 'Παράδοση βάρδιας', alert_acknowledged: 'Επιβεβαίωση ειδοποίησης',
+  alert_resolved: 'Επίλυση ειδοποίησης',
 };
+const clinicalFieldLabels: Record<string, string> = {
+  reason: 'Αιτία εισαγωγής', diagnosis: 'Διάγνωση', condition: 'Κατάσταση / λοίμωξη',
+  medication: 'Φάρμακο', dose: 'Δόση', route: 'Οδός χορήγησης', frequency: 'Συχνότητα',
+  order_record_id: 'Εγκεκριμένη ιατρική εντολή', administered_at: 'Χρόνος χορήγησης',
+  test: 'Εξέταση', result: 'Αποτέλεσμα', units: 'Μονάδες', examination: 'Διαγνωστική εξέταση',
+  text: 'Κείμενο σημείωσης', reading_id: 'Καταγεγραμμένη μέτρηση', note: 'Παρατήρηση',
+};
+const clinicalFields: Record<string, Array<{ key: string; kind?: 'textarea' | 'datetime' }>> = {
+  admission: [{ key: 'reason' }],
+  diagnosis: [{ key: 'diagnosis' }],
+  infection: [{ key: 'condition' }],
+  medication_order: [{ key: 'medication' }, { key: 'dose' }, { key: 'route' }, { key: 'frequency' }],
+  medication_administration: [{ key: 'order_record_id' }, { key: 'medication' }, { key: 'dose' }, { key: 'administered_at', kind: 'datetime' }],
+  lab_result: [{ key: 'test' }, { key: 'result' }, { key: 'units' }],
+  diagnostic_result: [{ key: 'examination' }, { key: 'result' }],
+  medical_note: [{ key: 'text', kind: 'textarea' }],
+  nursing_note: [{ key: 'text', kind: 'textarea' }],
+  measurement_observation: [{ key: 'reading_id' }, { key: 'note', kind: 'textarea' }],
+};
+
+function emptyClinicalForm(type: string): Record<string, string> {
+  return Object.fromEntries((clinicalFields[type] || []).map(({ key }) => [key, '']));
+}
+
+function localDateTimeValue(date = new Date()): string {
+  const offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+}
 
 export default function HospitalShiftPage() {
   const router = useRouter();
@@ -60,7 +81,8 @@ export default function HospitalShiftPage() {
   const [readingId, setReadingId] = useState('');
   const [eventDetails, setEventDetails] = useState('');
   const [recordType, setRecordType] = useState('nursing_note');
-  const [recordContent, setRecordContent] = useState(JSON.stringify(recordExamples.nursing_note, null, 2));
+  const [recordForm, setRecordForm] = useState<Record<string, string>>(() => emptyClinicalForm('nursing_note'));
+  const [recordOccurredAt, setRecordOccurredAt] = useState(() => localDateTimeValue());
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -87,7 +109,11 @@ export default function HospitalShiftPage() {
   const canWriteClinical = Boolean(selected?.allowed_scopes.includes('clinical_records'));
 
   useEffect(() => {
-    if (!recordOptions.includes(recordType)) setRecordType(recordOptions[0]);
+    if (!recordOptions.includes(recordType)) {
+      const nextType = recordOptions[0];
+      setRecordType(nextType);
+      setRecordForm(emptyClinicalForm(nextType));
+    }
   }, [recordOptions, recordType]);
 
   async function beginShift() {
@@ -150,10 +176,22 @@ export default function HospitalShiftPage() {
     if (!selected || !canWriteClinical) return;
     setBusy(true); setError(''); setMessage('');
     try {
-      const content = JSON.parse(recordContent);
-      await createHospitalClinicalRecord({ patient_id: selected.patient_id, record_type: recordType, content });
-      await selectPatient(selected); setMessage('Η εγγραφή προστέθηκε στον κλινικό φάκελο.');
-    } catch (reason: any) { setError(reason?.message || 'Έλεγξε τη μορφή JSON και τα υποχρεωτικά πεδία.'); }
+      const content = { ...recordForm } as Record<string, string | number | boolean>;
+      if (recordType === 'medication_administration') {
+        content.order_record_id = Number(recordForm.order_record_id);
+        content.administered_at = new Date(recordForm.administered_at).toISOString();
+      } else if (recordType === 'measurement_observation') {
+        content.reading_id = Number(recordForm.reading_id);
+      }
+      const occurredAt = recordType === 'medication_administration' ? String(content.administered_at) : new Date(recordOccurredAt).toISOString();
+      await createHospitalClinicalRecord({ patient_id: selected.patient_id, record_type: recordType, content, occurred_at: occurredAt });
+      await selectPatient(selected);
+      const cleared = emptyClinicalForm(recordType);
+      if (recordType === 'medication_administration') cleared.administered_at = localDateTimeValue();
+      setRecordForm(cleared);
+      setRecordOccurredAt(localDateTimeValue());
+      setMessage('Η εγγραφή προστέθηκε στον κλινικό φάκελο.');
+    } catch (reason: any) { setError(reason?.message || 'Έλεγξε τα υποχρεωτικά πεδία και την επιλεγμένη εγγραφή.'); }
     finally { setBusy(false); }
   }
 
@@ -188,10 +226,10 @@ export default function HospitalShiftPage() {
               <form onSubmit={saveEvent} className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium text-slate-700">Ενέργεια<select value={eventType} onChange={event => setEventType(event.target.value as typeof eventType)} className={inputClass}><option value="measurement_reviewed">Έλεγχος καταγεγραμμένης μέτρησης</option><option value="intervention">Παρέμβαση</option><option value="handover_note">Παράδοση βάρδιας</option></select></label>{eventType === 'measurement_reviewed' && <label className="text-sm font-medium text-slate-700">Μέτρηση<select required value={readingId} onChange={event => setReadingId(event.target.value)} className={inputClass}><option value="">Επίλεξε αποθηκευμένη μέτρηση</option>{(selected.reading_history || []).map(reading => <option key={reading.id} value={reading.id}>{reading.timestamp ? new Date(reading.timestamp).toLocaleString('el-GR') : 'Χωρίς χρόνο'} · {reading.temperature.toFixed(1)}°C</option>)}</select></label>}<label className="text-sm font-medium text-slate-700 sm:col-span-2">Σημείωση ενεργείας (προαιρετική για έλεγχο μέτρησης)<textarea value={eventDetails} onChange={event => setEventDetails(event.target.value)} maxLength={1000} className={`${inputClass} min-h-20`} /></label><button disabled={busy || !shift} className="rounded-lg bg-slate-900 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2">Καταχώριση ενέργειας</button></form>
             </section>
 
-            {canWriteClinical ? <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Κλινική εγγραφή · κρυπτογραφημένη αποθήκευση</h2><form onSubmit={saveRecord} className="mt-3 space-y-3"><label className="block text-sm font-medium text-slate-700">Τύπος εγγραφής<select value={recordType} onChange={event => { setRecordType(event.target.value); setRecordContent(JSON.stringify(recordExamples[event.target.value], null, 2)); }} className={inputClass}>{recordOptions.map(type => <option key={type} value={type}>{recordLabels[type]}</option>)}</select></label><label className="block text-sm font-medium text-slate-700">Πεδία εγγραφής σε JSON<textarea value={recordContent} onChange={event => setRecordContent(event.target.value)} spellCheck={false} className={`${inputClass} min-h-40 font-mono text-xs`} /></label><p className="text-xs leading-5 text-slate-500">Απαιτούμενα πεδία: {Object.keys(recordExamples[recordType]).join(', ')}. Η εφαρμογή δεν επιβεβαιώνει ιατρική ορθότητα ούτε αντικαθιστά HIS/EMR.</p><button disabled={busy} className="w-full rounded-lg bg-cyan-900 px-4 py-3 font-semibold text-white disabled:opacity-50">Προσθήκη στον φάκελο</button></form></section> : <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Η συγκατάθεση αυτού του ασθενούς δεν περιλαμβάνει τον κλινικό φάκελο. Διαθέσιμη είναι μόνο η καταγραφή συμβάντων που αντιστοιχεί στα ενεργά δικαιώματα.</div>}
+            {canWriteClinical ? <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Κλινική εγγραφή · κρυπτογραφημένη αποθήκευση</h2><form onSubmit={saveRecord} className="mt-3 space-y-3"><label className="block text-sm font-medium text-slate-700">Τύπος εγγραφής<select value={recordType} onChange={event => { const nextType = event.target.value; setRecordType(nextType); setRecordForm(emptyClinicalForm(nextType)); }} className={inputClass}>{recordOptions.map(type => <option key={type} value={type}>{recordLabels[type]}</option>)}</select></label><div className="grid gap-3 sm:grid-cols-2">{clinicalFields[recordType].map(({ key, kind }) => <label key={key} className={`block text-sm font-medium text-slate-700 ${kind === 'textarea' ? 'sm:col-span-2' : ''}`}>{clinicalFieldLabels[key]}{kind === 'textarea' ? <textarea required value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} maxLength={4000} className={`${inputClass} min-h-24`} /> : key === 'reading_id' ? <select required value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} className={inputClass}><option value="">Επίλεξε αποθηκευμένη μέτρηση</option>{(selected.reading_history || []).map(reading => <option key={reading.id} value={reading.id}>{reading.timestamp ? new Date(reading.timestamp).toLocaleString('el-GR') : 'Χωρίς χρόνο'} · {reading.temperature.toFixed(1)}°C</option>)}</select> : key === 'order_record_id' ? <select required value={recordForm[key] || ''} onChange={event => { const orderId = event.target.value; const order = records.find(item => item.id === Number(orderId) && item.record_type === 'medication_order'); setRecordForm(current => ({ ...current, order_record_id: orderId, medication: String(order?.content.medication || ''), dose: String(order?.content.dose || '') })); }} className={inputClass}><option value="">Επίλεξε εγκεκριμένη ιατρική εντολή</option>{records.filter(item => item.record_type === 'medication_order').map(order => <option key={order.id} value={order.id}>#{order.id} · {String(order.content.medication || 'Αγωγή')} · {String(order.content.dose || '')}</option>)}</select> : <input required type={kind === 'datetime' ? 'datetime-local' : 'text'} value={recordForm[key] || ''} onChange={event => setRecordForm(current => ({ ...current, [key]: event.target.value }))} maxLength={kind === 'datetime' ? undefined : 500} className={inputClass} />}</label>)}</div>{recordType !== 'medication_administration' && <label className="block text-sm font-medium text-slate-700">Χρόνος συμβάντος (τοπική ώρα)<input required type="datetime-local" value={recordOccurredAt} onChange={event => setRecordOccurredAt(event.target.value)} className={inputClass}/></label>}{recordType === 'medication_administration' && <p className="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900">Η καταχώριση επιτρέπεται μόνο για ιατρική εντολή του ίδιου ασθενούς. Ο χρόνος χορήγησης καταγράφεται ως χρόνος συμβάντος.</p>}{recordType === 'measurement_observation' && !(selected.reading_history || []).length && <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Δεν υπάρχουν αποθηκευμένες μετρήσεις για σύνδεση με την παρατήρηση.</p>}<p className="text-xs leading-5 text-slate-500">Η εφαρμογή δεν επιβεβαιώνει ιατρική ορθότητα ούτε αντικαθιστά HIS/EMR. Οι εγγραφές αποθηκεύονται ως χρονολογημένες προσθήκες.</p><button disabled={busy || (recordType === 'measurement_observation' && !(selected.reading_history || []).length) || (recordType === 'medication_administration' && !records.some(item => item.record_type === 'medication_order'))} className="w-full rounded-lg bg-cyan-900 px-4 py-3 font-semibold text-white disabled:opacity-50">Προσθήκη στον φάκελο</button></form></section> : <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Η συγκατάθεση αυτού του ασθενούς δεν περιλαμβάνει τον κλινικό φάκελο. Διαθέσιμη είναι μόνο η καταγραφή συμβάντων που αντιστοιχεί στα ενεργά δικαιώματα.</div>}
 
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Χρονολόγιο βάρδιας</h2>{events.length === 0 ? <p className="mt-3 text-sm text-slate-500">Δεν υπάρχουν ενέργειες σε αυτή τη βάρδια.</p> : <ul className="mt-3 space-y-2">{events.map(item => <li key={item.id} className="rounded-lg bg-slate-50 p-3 text-sm"><strong>{item.event_type}</strong> · {item.staff_name || `#${item.staff_id}`}<p className="text-xs text-slate-500">Συνέβη {new Date(item.occurred_at).toLocaleString('el-GR')} · καταγράφηκε {new Date(item.recorded_at).toLocaleString('el-GR')}</p>{item.details && <p className="mt-1 text-slate-700">{item.details}</p>}</li>)}</ul>}</section>
-            {canWriteClinical && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Κλινικό ιστορικό</h2>{records.length === 0 ? <p className="mt-3 text-sm text-slate-500">Δεν υπάρχουν κλινικές εγγραφές.</p> : <ul className="mt-3 space-y-2">{records.map(item => <li key={item.id} className="rounded-lg border border-slate-100 p-3 text-sm"><strong>{recordLabels[item.record_type] || item.record_type}</strong> · {item.created_by_name || `#${item.created_by}`}<p className="text-xs text-slate-500">Συνέβη {new Date(item.occurred_at).toLocaleString('el-GR')} · καταγράφηκε {new Date(item.recorded_at).toLocaleString('el-GR')}</p><pre className="mt-2 whitespace-pre-wrap break-words text-xs text-slate-700">{JSON.stringify(item.content, null, 2)}</pre></li>)}</ul>}</section>}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Χρονολόγιο βάρδιας</h2>{events.length === 0 ? <p className="mt-3 text-sm text-slate-500">Δεν υπάρχουν ενέργειες σε αυτή τη βάρδια.</p> : <ul className="mt-3 space-y-2">{events.map(item => <li key={item.id} className="rounded-lg bg-slate-50 p-3 text-sm"><strong>{eventLabels[item.event_type] || item.event_type}</strong> · {item.staff_name || `#${item.staff_id}`}<p className="text-xs text-slate-500">Συνέβη {new Date(item.occurred_at).toLocaleString('el-GR')} · καταγράφηκε {new Date(item.recorded_at).toLocaleString('el-GR')}</p>{item.details && <p className="mt-1 text-slate-700">{item.details}</p>}</li>)}</ul>}</section>
+            {canWriteClinical && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="font-bold text-slate-900">Κλινικό ιστορικό</h2>{records.length === 0 ? <p className="mt-3 text-sm text-slate-500">Δεν υπάρχουν κλινικές εγγραφές.</p> : <ul className="mt-3 space-y-2">{records.map(item => <li key={item.id} className="rounded-lg border border-slate-100 p-3 text-sm"><strong>{recordLabels[item.record_type] || item.record_type}</strong> · {item.created_by_name || `#${item.created_by}`}<p className="text-xs text-slate-500">Συνέβη {new Date(item.occurred_at).toLocaleString('el-GR')} · καταγράφηκε {new Date(item.recorded_at).toLocaleString('el-GR')}</p><dl className="mt-2 grid gap-2 sm:grid-cols-2">{Object.entries(item.content).map(([key, value]) => <div key={key}><dt className="text-xs font-semibold text-slate-500">{clinicalFieldLabels[key] || key}</dt><dd className="whitespace-pre-wrap break-words text-slate-800">{String(value)}</dd></div>)}</dl></li>)}</ul>}</section>}
           </>}
         </section>
       </div>
