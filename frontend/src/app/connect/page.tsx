@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { registerDevice } from '@/lib/api';
-import { connectDevice, disconnectDevice, discoverDeviceProfile, scanDevices, subscribeTemperature, type BleDevice } from '@/lib/deviceConnection';
+import { connectDevice, disconnectDevice, discoverDeviceProfile, getBleAvailability, scanDevices, subscribeTemperature, type BleAvailability, type BleDevice } from '@/lib/deviceConnection';
 
 export default function ConnectPage() {
   const router = useRouter();
@@ -16,8 +16,10 @@ export default function ConnectPage() {
   const [lastReading, setLastReading] = useState<any>(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bleAvailability, setBleAvailability] = useState<BleAvailability | 'checking'>('checking');
 
   useEffect(() => {
+    setBleAvailability(getBleAvailability());
     const raw = localStorage.getItem('medice_patient');
     if (!raw || !localStorage.getItem('medice_session_active')) { router.replace('/login'); return; }
     setPatient(JSON.parse(raw));
@@ -29,7 +31,9 @@ export default function ConnectPage() {
     try {
       const found = await scanDevices();
       setDevices(found);
-      setStatus(found.length ? `Βρέθηκαν ${found.length} συσκευές.` : 'Δεν βρέθηκε συσκευή. Βεβαιώσου ότι είναι ενεργή και κοντά στο κινητό.');
+      setStatus(found.length
+        ? bleAvailability === 'web' ? 'Επιλέχθηκε συσκευή από το παράθυρο Bluetooth. Πάτησε πάνω της για σύνδεση.' : `Βρέθηκαν ${found.length} συσκευές.`
+        : 'Δεν βρέθηκε συσκευή. Βεβαιώσου ότι είναι ενεργή και κοντά στο κινητό.');
     } catch (error: any) {
       setStatus(error?.message || 'Η σάρωση Bluetooth δεν είναι διαθέσιμη.');
     } finally { setBusy(false); }
@@ -91,11 +95,18 @@ export default function ConnectPage() {
     <h1 className="mt-4 text-3xl font-bold text-slate-950">Συσκευές Bluetooth</h1>
     <p className="mt-2 text-sm leading-6 text-slate-600">Ενεργό προφίλ: <strong>{patient?.name || '—'}</strong>. Υποστηρίζονται ThronomedICE, θερμόμετρα BLE Health Thermometer, ThermoDOC και Genial T31 με έλεγχο της μορφής κάθε πραγματικής μέτρησης.</p>
     <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
-      Δεν καταχωρίζονται δοκιμαστικές ή τυχαίες τιμές. Η απευθείας σύνδεση απαιτεί εγκατεστημένη εφαρμογή iOS ή Android με ενεργό Bluetooth bridge· το PWA σε browser δεν παρέχει σταθερό BLE, ιδιαίτερα στο iPhone. Η πρώτη σύνδεση ζητά άδεια από το λειτουργικό και αποθηκεύονται μόνο μετρήσεις που περνούν έλεγχο μορφής και ορίων.
+      {bleAvailability === 'web'
+        ? 'Το Web Bluetooth είναι διαθέσιμο σε αυτόν τον browser. Πάτησε «Επιλογή συσκευής Bluetooth» και διάλεξε τον αισθητήρα από το παράθυρο του Chrome. Η σύνδεση απαιτεί ενεργό Bluetooth και HTTPS.'
+        : bleAvailability === 'native'
+          ? 'Η native εφαρμογή χρησιμοποιεί το Bluetooth bridge του λειτουργικού. Ενεργοποίησε το Bluetooth και πάτησε «Σάρωση συσκευών» για να επιλέξεις τον αισθητήρα.'
+          : bleAvailability === 'insecure'
+            ? 'Η σύνδεση BLE από browser χρειάζεται ασφαλή διεύθυνση HTTPS. Σε iPhone, το PWA δεν υποστηρίζει απευθείας Web Bluetooth· χρησιμοποίησε native εφαρμογή.'
+            : 'Σε Android άνοιξε το MEDICE με Chrome για σύνδεση BLE από PWA. Το PWA σε iPhone δεν υποστηρίζει απευθείας Bluetooth· εκεί χρειάζεται native εφαρμογή.'}
+      {' '}Δεν καταχωρίζονται δοκιμαστικές ή τυχαίες τιμές. Αποθηκεύονται μόνο μετρήσεις που περνούν έλεγχο μορφής και ορίων.
     </div>
     <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap gap-3">
-        <button onClick={scan} disabled={busy || !!selected} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy && !selected ? 'Σάρωση…' : 'Σάρωση συσκευών'}</button>
+        <button onClick={scan} disabled={busy || !!selected} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy && !selected ? 'Σάρωση…' : bleAvailability === 'web' ? 'Επιλογή συσκευής Bluetooth' : 'Σάρωση συσκευών'}</button>
         {selected && <><button onClick={startLive} disabled={busy} className="rounded-lg bg-cyan-800 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Έναρξη μετρήσεων</button><button onClick={disconnect} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700">Αποσύνδεση</button></>}
       </div>
       {status && <p role="status" className="mt-4 text-sm text-slate-700">{status}</p>}
