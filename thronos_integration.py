@@ -21,7 +21,6 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 THRONOS_RPC_URL = os.getenv("THRONOS_RPC_URL", "http://localhost:8545")
-PRIVATE_KEY     = os.getenv("MEDICE_PRIVATE_KEY", "")
 THRONOS_APP_KEY = os.getenv("APP_AI_KEY", "")
 THRONOS_ADMIN   = os.getenv("ADMIN_SECRET", "")
 
@@ -56,7 +55,8 @@ class ThronomedICEChainInfo:
                 logger.info("Thronos v3.6 connected | chain_id=%s | block=%s",
                             self.w3.eth.chain_id, self.w3.eth.block_number)
             else:
-                logger.warning("Thronos node not reachable at %s", THRONOS_RPC_URL)
+                # The RPC URL can contain credentials. Never write it into logs or a public status response.
+                logger.warning("Thronos node is not reachable.")
         except Exception as exc:
             logger.error("ThronomedICEChainInfo init error: %s", exc)
             self.w3 = None
@@ -70,32 +70,16 @@ class ThronomedICEChainInfo:
 
     def get_status(self) -> dict:
         if not self.is_connected:
-            return {"connected": False, "rpc": THRONOS_RPC_URL}
+            return {"connected": False}
         try:
             return {
                 "connected":      True,
-                "rpc":            THRONOS_RPC_URL,
                 "chain_id":       self.w3.eth.chain_id,
                 "latest_block":   self.w3.eth.block_number,
                 "gas_price_gwei": round(self.w3.eth.gas_price / 1e9, 4),
             }
-        except Exception as exc:
-            return {"connected": False, "error": str(exc)}
-
-    def get_service_wallet_info(self) -> dict:
-        if not self.is_connected or not PRIVATE_KEY:
-            return {"available": False}
-        try:
-            acct    = self.w3.eth.account.from_key(PRIVATE_KEY)
-            balance = self.w3.eth.get_balance(acct.address)
-            return {
-                "available":     True,
-                "address":       acct.address,
-                "balance_ether": round(self.w3.from_wei(balance, "ether"), 6),
-                "has_funds":     balance > 0,
-            }
-        except Exception as exc:
-            return {"available": False, "error": str(exc)}
+        except Exception:
+            return {"connected": False}
 
 
 _chain_info = ThronomedICEChainInfo()
@@ -106,7 +90,6 @@ def chain_status():
     return {
         "timestamp":      datetime.utcnow().isoformat(),
         "node":           _chain_info.get_status(),
-        "service_wallet": _chain_info.get_service_wallet_info(),
     }
 
 
