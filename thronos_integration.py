@@ -55,6 +55,7 @@ class ThronomedICEChainInfo:
                 logger.info("Thronos v3.6 connected | chain_id=%s | block=%s",
                             self.w3.eth.chain_id, self.w3.eth.block_number)
             else:
+                # The RPC URL can contain credentials. Never write it into logs or a public status response.
                 logger.warning("Thronos node is not reachable.")
         except Exception as exc:
             logger.error("ThronomedICEChainInfo init error: %s", exc)
@@ -73,19 +74,23 @@ class ThronomedICEChainInfo:
         try:
             return {
                 "connected":      True,
-                                "chain_id":       self.w3.eth.chain_id,
+                "chain_id":       self.w3.eth.chain_id,
                 "latest_block":   self.w3.eth.block_number,
                 "gas_price_gwei": round(self.w3.eth.gas_price / 1e9, 4),
             }
         except Exception:
             return {"connected": False}
 
+
+_chain_info = ThronomedICEChainInfo()
+
+
 @router.get("/status")
 def chain_status():
     return {
         "timestamp":      datetime.utcnow().isoformat(),
         "node":           _chain_info.get_status(),
-            }
+    }
 
 
 @router.get("/block/{number}")
