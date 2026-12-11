@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import patient_api
-from models import Guardian, Hospital, HospitalAccessAudit, HospitalStaff, Patient
+from models import Guardian, Hospital, HospitalAccessAudit, HospitalStaff, Patient, PatientHealthIdentifier
 from auth import hash_password
 
 
@@ -48,6 +48,33 @@ def test_minor_cannot_create_account_or_register_as_the_patient(api, monkeypatch
     with sessions() as db:
         assert db.query(Guardian).count() == 0
         assert db.query(Patient).count() == 0
+
+
+def test_guardian_can_add_amka_later_without_storing_raw_identifier(api, monkeypatch):
+    client, sessions = api
+    monkeypatch.setenv("MEDICE_AUTH_SECRET", "test-auth-key-with-at-least-32-bytes-long")
+    monkeypatch.setenv("MEDICE_PII_HMAC_KEY", "test-health-id-hmac-key-with-at-least-32-bytes")
+    account = client.post("/register", json=registration()).json()
+    headers = {"Authorization": f"Bearer {account['access_token']}"}
+
+    response = client.post(f"/patients/{account['patient_id']}/health-id", headers=headers, json={
+        "health_id_type": "amka", "health_id": "00000101006",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "stored", "health_id_type": "amka", "raw_identifier_stored": False}
+    with sessions() as db:
+        patient = db.get(Patient, account["patient_id"])
+        stored = db.query(PatientHealthIdentifier).filter_by(patient_id=patient.id).one()
+        assert patient.national_health_id is None
+        assert patient.national_health_id_type == "amka"
+        assert stored.identifier_hmac != "00000101006"
+        assert "00000101006" not in stored.identifier_hmac
+
+    listed = client.get("/guardians/me/patients", headers=headers).json()[0]
+    assert listed["has_health_id"] is True
+    assert listed["national_health_id_type"] == "amka"
+    assert "health_id" not in listed
 
 
 

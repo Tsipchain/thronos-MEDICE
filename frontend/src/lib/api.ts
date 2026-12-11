@@ -48,6 +48,10 @@ export const setPatientSessionHint = () => {
 export const getVitals = (id: number) => req<any>(`/patients/${id}/vitals`);
 export const getFeverHistory = (id: number) => req<any[]>(`/patients/${id}/fever-history`);
 export const getPatientPlan = (id: number) => req<any>(`/patients/${id}/plan`);
+export const savePatientHealthId = (id: number, healthId: string, healthIdType: string = 'amka') =>
+  req<any>(`/patients/${id}/health-id`, {
+    method: 'POST', body: JSON.stringify({ health_id_type: healthIdType, health_id: healthId }),
+  });
 export const getPatientDevices = (id: number) => req<any[]>(`/patients/${id}/devices`);
 export const checkActivationCode = (code: string) => req<any>(`/reseller/code/${encodeURIComponent(code)}`);
 export const activateDeviceCode = (code: string, guardianId: number, patientId: number) => req<any>('/reseller/activate', {
