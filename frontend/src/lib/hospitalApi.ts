@@ -177,6 +177,7 @@ export const getHospitalShiftEvents = (shiftId: number, patientId: number) =>
   request<HospitalShiftEvent[]>(`/hospital/shifts/${shiftId}/patients/${patientId}/events`);
 export const createHospitalClinicalRecord = (payload: {
   patient_id: number; record_type: string; content: Record<string, string | number | boolean>;
+  occurred_at?: string;
 }) => request('/hospital/clinical-records', { method: 'POST', body: JSON.stringify(payload) });
 export const getHospitalClinicalRecords = (patientId: number) =>
   request<HospitalClinicalRecord[]>(`/hospital/patients/${patientId}/clinical-records`);
