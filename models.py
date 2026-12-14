@@ -203,6 +203,29 @@ class Hospital(Base):
     created_at            = Column(DateTime, default=datetime.utcnow)
 
 
+class ThronosPlatformAdmin(Base):
+    """Individually authenticated ThronosLabs control-plane administrator."""
+    __tablename__ = "thronos_platform_admins"
+    id              = Column(Integer, primary_key=True)
+    name            = Column(String(150), nullable=False)
+    email           = Column(String(254), nullable=False, unique=True, index=True)
+    password_hash   = Column(String(300), nullable=False)
+    is_active       = Column(Boolean, nullable=False, default=True)
+    last_login_at   = Column(DateTime, nullable=True)
+    created_at      = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ThronosPlatformAdminAudit(Base):
+    """Audit of platform-level hospital onboarding and account administration."""
+    __tablename__ = "thronos_platform_admin_audit"
+    id                 = Column(Integer, primary_key=True)
+    platform_admin_id  = Column(Integer, ForeignKey("thronos_platform_admins.id"), nullable=False, index=True)
+    hospital_id        = Column(Integer, ForeignKey("hospitals.id"), nullable=True, index=True)
+    action             = Column(String(80), nullable=False)
+    details_json       = Column(String, nullable=True)
+    created_at         = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class HospitalAccess(Base):
     __tablename__ = "hospital_access"
     id               = Column(Integer, primary_key=True)
@@ -225,6 +248,8 @@ class HospitalStaff(Base):
     email           = Column(String(254), nullable=False)
     password_hash   = Column(String(300), nullable=False)
     role            = Column(String(20), nullable=False, default="nurse")  # admin | nurse
+    ward            = Column(String(100), nullable=True, index=True)
+    is_department_supervisor = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     fcm_token       = Column(String(4096), nullable=True)
     is_active       = Column(Boolean, nullable=False, default=True)
     password_reset_required = Column(Boolean, nullable=False, default=True, server_default=text("true"))
@@ -261,10 +286,24 @@ class HospitalAlertDelivery(Base):
     staff_id                 = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
     token_sha256             = Column(String(64), nullable=True)
     status                   = Column(String(30), nullable=False)  # not_registered | queued | provider_accepted | not_configured | failed
+    provider                 = Column(String(20), nullable=True)  # fcm | webpush
     queued_at                = Column(DateTime, nullable=False, default=datetime.utcnow)
     attempted_at             = Column(DateTime, nullable=True)
     provider_accepted_at     = Column(DateTime, nullable=True)
     error_code               = Column(String(40), nullable=True)
+
+
+class HospitalPushSubscription(Base):
+    """Encrypted browser Push API subscription for one authenticated staff device."""
+    __tablename__ = "hospital_push_subscriptions"
+    id                       = Column(Integer, primary_key=True)
+    hospital_id              = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    staff_id                 = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    endpoint_hash            = Column(String(64), nullable=False, unique=True, index=True)
+    subscription_ciphertext  = Column(String, nullable=False)
+    is_active                = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at               = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at               = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class HospitalBed(Base):
@@ -335,10 +374,33 @@ class HospitalShift(Base):
     hospital_id           = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
     responsible_staff_id  = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
     created_by             = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    ward                   = Column(String(100), nullable=True, index=True)
     started_at             = Column(DateTime, nullable=False, default=datetime.utcnow)
     ended_at               = Column(DateTime, nullable=True)
     status                 = Column(String(20), nullable=False, default="active")  # active | closed
     created_at             = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class HospitalShiftPlan(Base):
+    """Hospital-local roster plan. It stores staffing, not patient data."""
+    __tablename__ = "hospital_shift_plans"
+    __table_args__ = (
+        UniqueConstraint(
+            "hospital_id", "responsible_staff_id", "starts_at",
+            name="uq_hospital_shift_plan_staff_start",
+        ),
+        Index("ix_hospital_shift_plan_hospital_start", "hospital_id", "starts_at"),
+    )
+    id                    = Column(Integer, primary_key=True)
+    hospital_id           = Column(Integer, ForeignKey("hospitals.id"), nullable=False, index=True)
+    responsible_staff_id  = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False, index=True)
+    ward                  = Column(String(100), nullable=False)
+    starts_at             = Column(DateTime, nullable=False)
+    ends_at               = Column(DateTime, nullable=False)
+    created_by            = Column(Integer, ForeignKey("hospital_staff.id"), nullable=False)
+    started_shift_id      = Column(Integer, ForeignKey("hospital_shifts.id"), nullable=True)
+    status                = Column(String(20), nullable=False, default="scheduled")  # scheduled | started | completed | cancelled
+    created_at            = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class HospitalShiftAssignment(Base):

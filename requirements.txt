@@ -13,3 +13,4 @@ google-auth
 google-auth-httplib2
 google-auth-oauthlib
 google-cloud-firestore
+pywebpush>=2.0.3

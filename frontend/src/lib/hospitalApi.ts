@@ -53,7 +53,89 @@ export type HospitalStaff = {
   role: 'admin' | 'nurse' | 'doctor';
   hospital_id: number;
   hospital_name?: string;
+  ward?: string | null;
+  is_department_supervisor?: boolean;
 };
+export type PlatformAdmin = { id: number; name: string; email: string; role?: 'thronos_platform_admin' };
+export type PlatformHospital = {
+  id: number;
+  name: string;
+  country: string;
+  contact_email: string;
+  is_active: boolean;
+  created_at: string | null;
+  active_admin_count: number;
+  active_staff_count: number;
+};
+export type PlatformHospitalAdmin = {
+  id: number;
+  name: string;
+  email: string;
+  is_active: boolean;
+  password_reset_required: boolean;
+  last_login_at: string | null;
+};
+export type PlatformAuditEntry = {
+  id: number;
+  action: string;
+  hospital_id: number | null;
+  hospital_name: string | null;
+  actor_name: string;
+  actor_email: string;
+  details: Record<string, string | boolean | number>;
+  created_at: string | null;
+};
+export type HospitalAdminDashboardStats = {
+  hospital_id: number;
+  hospital_name: string;
+  active_staff_by_role: Record<string, number>;
+  shift_status_counts: Record<string, number>;
+  planned_shift_status_counts: Record<string, number>;
+  beds_by_ward: Array<{ ward: string; total: number; occupied: number; available: number }>;
+  visible_alert_status_counts: Record<string, number>;
+  patients_with_confirmed_access: number;
+  patient_details_included: false;
+};
+export type ManagedHospitalStaff = HospitalStaff & {
+  is_active: boolean;
+  password_reset_required: boolean;
+  last_login_at: string | null;
+  created_at: string | null;
+};
+export type InitialHospitalCredential = {
+  id: number;
+  name: string;
+  email: string;
+  role: 'nurse' | 'doctor';
+  ward?: string | null;
+  initial_password: string;
+  password_reset_required: true;
+};
+export type HospitalActiveShift = {
+  id: number;
+  responsible_staff_id: number;
+  responsible_staff_name: string;
+  responsible_staff_role: 'nurse' | 'doctor' | 'admin';
+  ward?: string | null;
+  started_at: string;
+  assigned_patient_count: number;
+};
+export type HospitalShiftPlan = {
+  id: number;
+  responsible_staff_id: number;
+  responsible_staff_name: string;
+  responsible_staff_email: string;
+  responsible_staff_role: string;
+  ward: string;
+  starts_at: string;
+  ends_at: string;
+  status: 'scheduled' | 'started' | 'completed' | 'cancelled';
+  created_by_name: string;
+  started_shift_id: number | null;
+};
+export type HospitalShiftPlanCreated = Pick<HospitalShiftPlan,
+  'id' | 'responsible_staff_id' | 'responsible_staff_name' | 'ward' | 'starts_at' | 'ends_at' | 'status'
+>;
 
 export type HospitalAlert = {
   id: number;
@@ -71,6 +153,7 @@ export type HospitalAlert = {
   notification_attempted_at?: string | null;
   notification_provider_accepted_at?: string | null;
   notification_error_code?: string | null;
+  notification_provider?: string | null;
 };
 
 export type HospitalBed = { id: number; ward: string; bed_code: string; occupied: boolean };
@@ -131,6 +214,51 @@ export const hospitalLogin = (email: string, password: string) =>
     true,
   );
 
+export const platformAdminLogin = (email: string, password: string) =>
+  request<{ token_type: string; expires_in: number; platform_admin: PlatformAdmin }>(
+    '/hospital/platform/login',
+    { method: 'POST', body: JSON.stringify({ email, password }) },
+    true,
+  );
+export const getPlatformAdminMe = () => request<PlatformAdmin>('/hospital/platform/me');
+export const getPlatformHospitals = () => request<PlatformHospital[]>('/hospital/platform/hospitals');
+export const getPlatformAdminAudit = () => request<PlatformAuditEntry[]>('/hospital/platform/audit');
+export const createPlatformHospital = (payload: {
+  name: string; country: string; contact_email: string; contact_phone?: string;
+  first_admin_name: string; first_admin_email: string; verification_reference: string;
+  institution_verified: boolean; representative_verified: boolean;
+}) => request<{
+  hospital_id: number; hospital_name: string; status: string;
+  hospital_admin: { id: number; name: string; email: string; initial_password: string; password_reset_required: true };
+  credential_note: string;
+}>('/hospital/platform/hospitals', { method: 'POST', body: JSON.stringify(payload) });
+export const getPlatformHospitalAdmins = (hospitalId: number) =>
+  request<PlatformHospitalAdmin[]>(`/hospital/platform/hospitals/${hospitalId}/admins`);
+export const createPlatformHospitalAdmin = (hospitalId: number, payload: {
+  name: string; email: string; representative_verified: boolean; verification_reference: string;
+}) => request<{
+  id: number; name: string; email: string; initial_password: string;
+  password_reset_required: true; credential_note: string;
+}>(`/hospital/platform/hospitals/${hospitalId}/admins`, { method: 'POST', body: JSON.stringify(payload) });
+export const resetPlatformHospitalAdminPassword = (hospitalId: number, staffId: number) => request<{
+  id: number; name: string; email: string; initial_password: string;
+  password_reset_required: true; credential_note: string;
+}>(`/hospital/platform/hospitals/${hospitalId}/admins/${staffId}/reset-password`, { method: 'POST' });
+export const deactivatePlatformHospitalAdmin = (hospitalId: number, staffId: number) =>
+  request(`/hospital/platform/hospitals/${hospitalId}/admins/${staffId}/deactivate`, { method: 'PATCH' });
+export const activatePlatformHospital = (hospitalId: number, payload: {
+  final_review_completed: boolean; deposit_received: boolean; verification_reference: string;
+}) => request<{ hospital_id: number; status: string }>(
+  `/hospital/platform/hospitals/${hospitalId}/activate`, { method: 'POST', body: JSON.stringify(payload) },
+);
+export const suspendPlatformHospital = (hospitalId: number, verificationReference: string) =>
+  request<{ hospital_id: number; status: string }>(
+    `/hospital/platform/hospitals/${hospitalId}/suspend`,
+    { method: 'POST', body: JSON.stringify({ verification_reference: verificationReference }) },
+  );
+export const getHospitalAdminDashboardStats = () =>
+  request<HospitalAdminDashboardStats>('/hospital/admin/dashboard/stats');
+
 export const changeHospitalPassword = (currentPassword: string, newPassword: string) =>
   request<{ status: string; token_type: string; expires_in: number }>(
     '/hospital/staff/password',
@@ -159,8 +287,45 @@ export const releaseHospitalBed = (patientId: number) =>
 export const releaseHospitalBedByInventory = (bedId: number) =>
   request(`/hospital/beds/${bedId}/release`, { method: 'POST' });
 export const provisionHospitalStaff = (payload: {
-  name: string; email: string; temporary_password: string; role: 'admin' | 'nurse' | 'doctor';
-}) => request('/hospital/staff', { method: 'POST', body: JSON.stringify(payload) });
+  name: string; email: string; temporary_password?: string; role: 'nurse' | 'doctor';
+  ward?: string; is_department_supervisor?: boolean;
+}) => request<{
+  id: number; name: string; email: string; role: 'nurse' | 'doctor'; ward: string | null;
+  is_department_supervisor: boolean; initial_password: string; password_reset_required: true; credential_note: string;
+}>('/hospital/staff', { method: 'POST', body: JSON.stringify(payload) });
+export const getManagedHospitalStaff = () => request<ManagedHospitalStaff[]>('/hospital/staff');
+export const bulkProvisionHospitalStaff = (staff: Array<{
+  name: string; email: string; role: 'nurse' | 'doctor'; ward?: string;
+}>) => request<{ created: number; staff: InitialHospitalCredential[]; credential_note: string }>(
+  '/hospital/staff/bulk', { method: 'POST', body: JSON.stringify({ staff }) },
+);
+export const deactivateHospitalStaff = (staffId: number) =>
+  request(`/hospital/staff/${staffId}/deactivate`, { method: 'PATCH' });
+export const resetHospitalStaffPassword = (staffId: number) => request<{
+  staff_id: number; name: string; email: string; initial_password: string;
+  password_reset_required: true; credential_note: string;
+}>(`/hospital/staff/${staffId}/reset-password`, { method: 'POST' });
+export const getHospitalPushVapidPublicKey = () =>
+  request<{ public_key: string }>('/hospital/staff/push/vapid-public-key');
+export const saveHospitalPushSubscription = (subscription: {
+  endpoint: string; keys: { p256dh: string; auth: string };
+}) => request<{ status: string }>('/hospital/staff/me/push-subscription', {
+  method: 'POST', body: JSON.stringify(subscription),
+});
+export const removeHospitalPushSubscription = (subscription: {
+  endpoint: string; keys: { p256dh: string; auth: string };
+}) => request<{ status: string }>('/hospital/staff/me/push-subscription', {
+  method: 'DELETE', body: JSON.stringify(subscription),
+});
+export const getHospitalActiveShifts = () => request<HospitalActiveShift[]>('/hospital/shifts/active');
+export const getHospitalShiftPlans = () => request<HospitalShiftPlan[]>('/hospital/shifts/plans');
+export const createHospitalShiftPlan = (payload: {
+  responsible_staff_id: number; ward: string; starts_at: string; ends_at: string;
+}) => request<HospitalShiftPlanCreated>('/hospital/shifts/plans', { method: 'POST', body: JSON.stringify(payload) });
+export const startHospitalShiftPlan = (planId: number) =>
+  request(`/hospital/shifts/plans/${planId}/start`, { method: 'POST' });
+export const cancelHospitalShiftPlan = (planId: number) =>
+  request(`/hospital/shifts/plans/${planId}/cancel`, { method: 'POST' });
 
 export const startHospitalShift = (responsibleStaffId?: number) => request<{
   id: number; responsible_staff_id: number; responsible_staff_name: string; status: string; started_at: string;

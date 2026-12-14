@@ -15,17 +15,12 @@ def main() -> None:
     parser.add_argument("--hospital-id", type=int, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--email", required=True)
-    parser.add_argument("--role", choices=("admin", "nurse"), default="nurse")
+    parser.add_argument("--role", choices=("nurse", "doctor"), default="nurse")
     args = parser.parse_args()
 
     email = args.email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise SystemExit("Enter a valid staff email address.")
-    if args.role == "admin":
-        confirmation = input("Type PROVISION-ADMIN only after verifying this staff member with the hospital: ")
-        if confirmation != "PROVISION-ADMIN":
-            raise SystemExit("Administrator provisioning cancelled.")
-
     password = getpass.getpass("Temporary password (12+ characters): ")
     repeated = getpass.getpass("Repeat temporary password: ")
     if len(password) < 12 or password != repeated:
@@ -37,8 +32,8 @@ def main() -> None:
         hospital = db.query(Hospital).filter(Hospital.id == args.hospital_id, Hospital.is_active == True).first()
         if not hospital:
             raise SystemExit("No active hospital with that ID.")
-        if db.query(HospitalStaff.id).filter(HospitalStaff.hospital_id == hospital.id, HospitalStaff.email == email).first():
-            raise SystemExit("A staff account with that email already exists for this hospital.")
+        if db.query(HospitalStaff.id).filter(HospitalStaff.email == email).first():
+            raise SystemExit("That work email already belongs to a hospital account; use a unique account email.")
         staff = HospitalStaff(
             hospital_id=hospital.id,
             name=args.name.strip(),

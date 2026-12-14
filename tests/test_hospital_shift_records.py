@@ -14,10 +14,14 @@ from models import (
     HospitalAccess,
     HospitalAlert,
     HospitalAlertDelivery,
+    HospitalBed,
+    HospitalBedAssignment,
     HospitalClinicalRecord,
     HospitalConsent,
     HospitalShiftEvent,
     HospitalStaff,
+    HospitalShift,
+    HospitalShiftAssignment,
     Patient,
     TempReading,
 )
@@ -244,6 +248,7 @@ def test_push_callback_records_provider_acceptance_without_storing_token(api, mo
             alert_id=alert.id, hospital_id=hospital_id, staff_id=staff_id,
             token_sha256="c" * 64, status="queued",
         ))
+        db.get(HospitalStaff, staff_id).fcm_token = "private-device-token"
         alert_id = alert.id
         db.commit()
 
@@ -259,7 +264,7 @@ def test_push_callback_records_provider_acceptance_without_storing_token(api, mo
 
     monkeypatch.setattr(patient_api, "get_db", test_db)
     monkeypatch.setattr(patient_api, "send_hospital_observation_alert", accepted)
-    asyncio.run(patient_api._send_and_record_hospital_observation(alert_id, staff_id, "private-device-token"))
+    asyncio.run(patient_api._send_and_record_hospital_observation(alert_id, staff_id))
 
     with sessions() as db:
         delivery = db.query(HospitalAlertDelivery).one()
@@ -268,3 +273,80 @@ def test_push_callback_records_provider_acceptance_without_storing_token(api, mo
         assert delivery.provider_accepted_at is not None
         assert delivery.token_sha256 == "c" * 64
         assert "private-device-token" not in delivery.token_sha256
+
+
+def test_observation_push_targets_current_shift_and_same_ward_supervisor(api, monkeypatch):
+    _client, sessions = api
+    _headers, staff_id, patient_id, reading_id, hospital_id = hospital_fixture(sessions, monkeypatch)
+    with sessions() as db:
+        nurse = db.get(HospitalStaff, staff_id)
+        nurse.ward = "Παθολογική"
+        nurse.fcm_token = "current-nurse-token"
+        supervisor = HospitalStaff(
+            hospital_id=hospital_id, name="Ward Supervisor", email="supervisor@example.test",
+            password_hash="unused", role="nurse", ward="Παθολογική",
+            is_department_supervisor=True, is_active=True, password_reset_required=False,
+        )
+        other_ward = HospitalStaff(
+            hospital_id=hospital_id, name="Other Ward", email="other@example.test",
+            password_hash="unused", role="nurse", ward="Καρδιολογική",
+            fcm_token="other-ward-token", is_active=True, password_reset_required=False,
+        )
+        db.add_all([supervisor, other_ward])
+        db.flush()
+        shift = HospitalShift(
+            hospital_id=hospital_id, responsible_staff_id=nurse.id,
+            created_by=nurse.id, ward="Παθολογική", status="active",
+        )
+        db.add(shift)
+        db.flush()
+        db.add(HospitalShiftAssignment(
+            hospital_id=hospital_id, shift_id=shift.id, patient_id=patient_id,
+            assigned_by=nurse.id,
+        ))
+        reading = db.get(TempReading, reading_id)
+        jobs = patient_api._stage_hospital_observation(reading, db)
+        db.commit()
+        alert = db.query(HospitalAlert).filter(HospitalAlert.reading_id == reading_id).one()
+        delivery_staff_ids = {
+            row[0] for row in db.query(HospitalAlertDelivery.staff_id).filter(
+                HospitalAlertDelivery.alert_id == alert.id,
+            ).all()
+        }
+        assert delivery_staff_ids == {nurse.id, supervisor.id}
+        assert other_ward.id not in delivery_staff_ids
+        assert jobs == [(alert.id, nurse.id)]
+
+
+def test_push_subscription_is_encrypted_and_can_be_removed(api, monkeypatch):
+    import base64
+    from cryptography.fernet import Fernet
+    from hospital_push import decrypt_subscription
+    from models import HospitalPushSubscription
+
+    client, sessions = api
+    headers, staff_id, _patient_id, _reading_id, hospital_id = hospital_fixture(sessions, monkeypatch)
+    monkeypatch.setenv("MEDICE_PUSH_SUBSCRIPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setenv("MEDICE_WEBPUSH_VAPID_PUBLIC_KEY", "synthetic-public-key")
+    subscription = {
+        "endpoint": "https://fcm.googleapis.com/fcm/send/synthetic-subscription-id-12345",
+        "keys": {
+            "p256dh": base64.urlsafe_b64encode(b"\x04" + b"x" * 64).decode().rstrip("="),
+            "auth": base64.urlsafe_b64encode(b"a" * 16).decode().rstrip("="),
+        },
+    }
+    assert client.get("/hospital/staff/push/vapid-public-key", headers=headers).json() == {"public_key": "synthetic-public-key"}
+
+    registered = client.post("/hospital/staff/me/push-subscription", headers=headers, json=subscription)
+
+    assert registered.status_code == 200
+    with sessions() as db:
+        row = db.query(HospitalPushSubscription).filter_by(staff_id=staff_id, hospital_id=hospital_id).one()
+        assert subscription["endpoint"] not in row.subscription_ciphertext
+        assert decrypt_subscription(row.subscription_ciphertext) == subscription
+
+    removed = client.request("DELETE", "/hospital/staff/me/push-subscription", headers=headers, json=subscription)
+    assert removed.status_code == 200
+    with sessions() as db:
+        row = db.query(HospitalPushSubscription).filter_by(staff_id=staff_id).one()
+        assert row.is_active is False

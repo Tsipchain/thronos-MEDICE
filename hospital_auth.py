@@ -97,3 +97,17 @@ def require_hospital_admin(staff: HospitalStaff = Depends(get_current_hospital_s
     if staff.role != "admin":
         raise HTTPException(status_code=403, detail="Hospital administrator access is required.")
     return staff
+
+
+def require_hospital_staff_manager(staff: HospitalStaff = Depends(get_current_hospital_staff)) -> HospitalStaff:
+    if staff.role == "admin":
+        return staff
+    if staff.role == "nurse" and staff.is_department_supervisor and staff.ward:
+        return staff
+    raise HTTPException(status_code=403, detail="Hospital administrator or assigned department supervisor access is required.")
+
+
+def require_hospital_clinical_staff(staff: HospitalStaff = Depends(get_current_hospital_staff)) -> HospitalStaff:
+    if staff.role not in {"nurse", "doctor"}:
+        raise HTTPException(status_code=403, detail="A nurse or doctor account is required for patient-level clinical data.")
+    return staff

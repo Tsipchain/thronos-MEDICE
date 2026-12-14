@@ -33,9 +33,15 @@ from models import (
     HospitalAlert,
     HospitalAlertDelivery,
     HospitalStaff,
+    HospitalBed,
+    HospitalBedAssignment,
+    HospitalShift,
+    HospitalShiftAssignment,
+    HospitalPushSubscription,
     TempReading,
 )
 from notifications import send_hospital_observation_alert
+from hospital_push import send_webpush_observation
 from validators import validate_health_id
 
 router = APIRouter(tags=["patient accounts"])
@@ -559,7 +565,7 @@ def _store_reading(data: ReadingInput, db: Session, guardian: Guardian) -> TempR
     return reading
 
 
-def _stage_hospital_observation(reading: TempReading, db: Session) -> list[tuple[int, int, str]]:
+def _stage_hospital_observation(reading: TempReading, db: Session) -> list[tuple[int, int]]:
     """Create a non-diagnostic worklist alert only for live, consented hospital access."""
     try:
         threshold = float(os.getenv("MEDICE_TEMPERATURE_OBSERVATION_C", "38.0"))
@@ -587,7 +593,7 @@ def _stage_hospital_observation(reading: TempReading, db: Session) -> list[tuple
         Hospital.is_active == True,
     ).all()
 
-    notification_jobs: list[tuple[int, int, str]] = []
+    notification_jobs: list[tuple[int, int]] = []
     for consent, access in consents:
         try:
             scopes = set(json.loads(consent.scopes_json))
@@ -622,26 +628,91 @@ def _stage_hospital_observation(reading: TempReading, db: Session) -> list[tuple
         except IntegrityError:
             continue
 
-        staff_rows = db.query(HospitalStaff.id, HospitalStaff.fcm_token).filter(
+        assigned_shift_staff = db.query(HospitalShift.responsible_staff_id, HospitalShift.ward).join(
+            HospitalShiftAssignment, HospitalShiftAssignment.shift_id == HospitalShift.id,
+        ).filter(
+            HospitalShift.hospital_id == access.hospital_id,
+            HospitalShiftAssignment.patient_id == reading.patient_id,
+            HospitalShiftAssignment.released_at.is_(None),
+            HospitalShift.status == "active",
+            HospitalShift.ended_at.is_(None),
+        ).all()
+        ward = next((shift_ward for _staff_id, shift_ward in assigned_shift_staff if shift_ward), None)
+        bed_assignment = db.query(HospitalBed.ward).join(
+            HospitalBedAssignment, HospitalBedAssignment.bed_id == HospitalBed.id,
+        ).filter(
+            HospitalBedAssignment.hospital_id == access.hospital_id,
+            HospitalBedAssignment.patient_id == reading.patient_id,
+            HospitalBedAssignment.released_at.is_(None),
+        ).first()
+        if not ward and bed_assignment:
+            ward = bed_assignment[0]
+
+        recipient_ids = {int(staff_id) for staff_id, _shift_ward in assigned_shift_staff}
+        if not recipient_ids and ward:
+            active_ward_staff = db.query(HospitalShift.responsible_staff_id).join(
+                HospitalStaff, HospitalStaff.id == HospitalShift.responsible_staff_id,
+            ).filter(
+                HospitalShift.hospital_id == access.hospital_id,
+                HospitalShift.status == "active",
+                HospitalShift.ended_at.is_(None),
+                HospitalShift.ward == ward,
+                HospitalStaff.is_active == True,
+            ).all()
+            recipient_ids.update(row[0] for row in active_ward_staff)
+            if not recipient_ids:
+                recipient_ids.update(row[0] for row in db.query(HospitalStaff.id).filter(
+                    HospitalStaff.hospital_id == access.hospital_id,
+                    HospitalStaff.is_active == True,
+                    HospitalStaff.role == "nurse",
+                    HospitalStaff.ward == ward,
+                ).all())
+        supervisor_query = db.query(HospitalStaff.id).filter(
             HospitalStaff.hospital_id == access.hospital_id,
             HospitalStaff.is_active == True,
-        ).all()
-        for staff_id, token in staff_rows:
+            HospitalStaff.is_department_supervisor == True,
+        )
+        if ward:
+            supervisor_query = supervisor_query.filter(HospitalStaff.ward == ward)
+        recipient_ids.update(row[0] for row in supervisor_query.all())
+        if not recipient_ids and not ward:
+            # Unassigned home-linked patients go to hospital department supervisors only.
+            recipient_ids.update(row[0] for row in db.query(HospitalStaff.id).filter(
+                HospitalStaff.hospital_id == access.hospital_id,
+                HospitalStaff.is_active == True,
+                HospitalStaff.is_department_supervisor == True,
+            ).all())
+
+        for staff_id in sorted(recipient_ids):
+            staff_member = db.query(HospitalStaff).filter(
+                HospitalStaff.id == staff_id,
+                HospitalStaff.hospital_id == access.hospital_id,
+                HospitalStaff.is_active == True,
+            ).first()
+            if not staff_member:
+                continue
+            has_subscription = db.query(HospitalPushSubscription.id).filter(
+                HospitalPushSubscription.staff_id == staff_id,
+                HospitalPushSubscription.hospital_id == access.hospital_id,
+                HospitalPushSubscription.is_active == True,
+            ).first() is not None
+            has_fcm_token = bool(staff_member.fcm_token)
             db.add(HospitalAlertDelivery(
                 alert_id=alert.id,
                 hospital_id=access.hospital_id,
                 staff_id=staff_id,
-                token_sha256=hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None,
-                status="queued" if token else "not_registered",
+                token_sha256=hashlib.sha256(staff_member.fcm_token.encode("utf-8")).hexdigest() if has_fcm_token else None,
+                provider="mixed" if has_subscription and has_fcm_token else "webpush" if has_subscription else "fcm" if has_fcm_token else None,
+                status="queued" if has_subscription or has_fcm_token else "not_registered",
             ))
-            if token:
-                notification_jobs.append((alert.id, staff_id, token))
+            if has_subscription or has_fcm_token:
+                notification_jobs.append((alert.id, staff_id))
 
     return notification_jobs
 
 
-async def _send_and_record_hospital_observation(alert_id: int, staff_id: int, token: str) -> None:
-    """Record FCM provider acceptance without retaining the device token or claiming handset delivery."""
+async def _send_and_record_hospital_observation(alert_id: int, staff_id: int) -> None:
+    """Record push-provider acceptance without retaining tokens or claiming handset delivery."""
     db_generator = get_db()
     db = next(db_generator)
     try:
@@ -651,12 +722,44 @@ async def _send_and_record_hospital_observation(alert_id: int, staff_id: int, to
         ).first()
         if not delivery:
             return
+        staff_member = db.query(HospitalStaff).filter(
+            HospitalStaff.id == staff_id,
+            HospitalStaff.hospital_id == delivery.hospital_id,
+            HospitalStaff.is_active == True,
+        ).first()
+        if not staff_member:
+            delivery.status = "failed"
+            delivery.error_code = "staff_account_inactive"
+            db.commit()
+            return
+        subscriptions = db.query(HospitalPushSubscription).filter(
+            HospitalPushSubscription.staff_id == staff_id,
+            HospitalPushSubscription.hospital_id == delivery.hospital_id,
+            HospitalPushSubscription.is_active == True,
+        ).all()
         delivery.attempted_at = datetime.utcnow()
         db.commit()
-        result = await send_hospital_observation_alert(token)
-        status = result.get("status") if isinstance(result, dict) else "failed"
-        delivery.status = status if status in {"provider_accepted", "not_configured", "failed"} else "failed"
-        delivery.error_code = result.get("error_code") if isinstance(result, dict) else "provider_error"
+        results: list[tuple[str, dict]] = []
+        if staff_member.fcm_token:
+            results.append(("fcm", await send_hospital_observation_alert(staff_member.fcm_token)))
+        for subscription in subscriptions:
+            result = await send_webpush_observation(subscription.subscription_ciphertext, alert_id)
+            results.append(("webpush", result))
+            if result.get("error_code") == "subscription_expired":
+                subscription.is_active = False
+                subscription.updated_at = datetime.utcnow()
+
+        accepted = [provider for provider, result in results if result.get("status") == "provider_accepted"]
+        delivery.provider = "+".join(sorted(set(provider for provider, _result in results))) or delivery.provider
+        if accepted:
+            delivery.status = "provider_accepted"
+            delivery.error_code = None
+        elif results and all(result.get("status") == "not_configured" for _provider, result in results):
+            delivery.status = "not_configured"
+            delivery.error_code = next((result.get("error_code") for _provider, result in results if result.get("error_code")), None)
+        else:
+            delivery.status = "failed"
+            delivery.error_code = next((result.get("error_code") for _provider, result in results if result.get("error_code")), "provider_error")
         if delivery.status == "provider_accepted":
             delivery.provider_accepted_at = datetime.utcnow()
         db.commit()
@@ -683,8 +786,8 @@ def create_reading(payload: ReadingInput, background_tasks: BackgroundTasks, gua
     notification_jobs = _stage_hospital_observation(reading, db)
     db.commit()
     db.refresh(reading)
-    for alert_id, staff_id, token in notification_jobs:
-        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id, token)
+    for alert_id, staff_id in notification_jobs:
+        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id)
     return {"id": reading.id, "status": "stored", "timestamp": reading.timestamp.isoformat()}
 
 
@@ -693,7 +796,7 @@ def create_readings_bulk(background_tasks: BackgroundTasks, payload: list[Readin
     if len(payload) > 100:
         raise HTTPException(status_code=413, detail="A batch may contain at most 100 readings.")
     try:
-        notification_jobs: list[tuple[int, int, str]] = []
+        notification_jobs: list[tuple[int, int]] = []
         for item in payload:
             reading = _store_reading(item, db, guardian)
             notification_jobs.extend(_stage_hospital_observation(reading, db))
@@ -701,8 +804,8 @@ def create_readings_bulk(background_tasks: BackgroundTasks, payload: list[Readin
     except Exception:
         db.rollback()
         raise
-    for alert_id, staff_id, token in notification_jobs:
-        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id, token)
+    for alert_id, staff_id in notification_jobs:
+        background_tasks.add_task(_send_and_record_hospital_observation, alert_id, staff_id)
     return {"processed": len(payload), "status": "stored"}
 
 
