@@ -14,6 +14,7 @@ export default function HospitalCollaborationPage() {
           <Link href="/" className="font-bold text-slate-900">🏥 ThronomedICE</Link>
           <div className="flex items-center gap-4">
             <Link href="/hospital/login" className="text-sm font-medium text-slate-700 hover:text-slate-950">Σύνδεση προσωπικού</Link>
+            <Link href="/hospital/platform-admin" className="text-sm font-medium text-slate-700 hover:text-slate-950">ThronosLabs admin</Link>
             <Link href="/hospital/demo" className="text-sm font-medium text-cyan-800 hover:text-cyan-950">Συνθετικό demo →</Link>
           </div>
         </div>
@@ -69,6 +70,16 @@ export default function HospitalCollaborationPage() {
             κλίνης και κλινικές αποφάσεις δεν υποστηρίζονται.
           </p>
         </aside>
+      </section>
+
+      <section className="mx-auto max-w-5xl px-5 pb-10">
+        <div className="mb-4"><p className="text-sm font-semibold uppercase tracking-widest text-cyan-800">Διακριτοί ρόλοι</p><h2 className="mt-1 text-2xl font-bold text-slate-950">Κάθε επίπεδο έχει τη δική του ευθύνη</h2></div>
+        <div className="grid gap-4 md:grid-cols-3">
+          <article className="rounded-2xl border border-slate-200 bg-white p-5"><h3 className="font-bold text-slate-950">ThronosLabs super admin</h3><p className="mt-2 text-sm leading-6 text-slate-600">Δημιουργεί νοσοκομειακό tenant και εξουσιοδοτημένους hospital admins, κρατά audit ελέγχων και ενεργοποιεί τον χώρο μετά τον τελικό έλεγχο και την προκαταβολή.</p></article>
+          <article className="rounded-2xl border border-slate-200 bg-white p-5"><h3 className="font-bold text-slate-950">Hospital admin / διεύθυνση</h3><p className="mt-2 text-sm leading-6 text-slate-600">Διαχειρίζεται προσωπικό και βάρδιες, βλέπει συγκεντρωτικά γραφήματα και στοιχεία κλινών. Δεν εισάγει αρχεία ασθενών ούτε ανοίγει κλινικές καρτέλες.</p></article>
+          <article className="rounded-2xl border border-slate-200 bg-white p-5"><h3 className="font-bold text-slate-950">Νοσηλευτές και γιατροί</h3><p className="mt-2 text-sm leading-6 text-slate-600">Χρησιμοποιούν τις κλινικές οθόνες με ατομικούς λογαριασμούς. Η πρόσβαση σε ασθενή παραμένει περιορισμένη από την ενεργή συγκατάθεση και τους επιτρεπόμενους σκοπούς.</p></article>
+        </div>
+        <p className="mt-3 text-xs leading-5 text-slate-500">Πριν από την προκαταβολή παρουσιάζονται μόνο συνθετικά δεδομένα demo. Δεν συνδέεται το νοσοκομείο ή πραγματικό μητρώο ασθενών.</p>
       </section>
 
       <section className="mx-auto max-w-5xl px-5 pb-16">

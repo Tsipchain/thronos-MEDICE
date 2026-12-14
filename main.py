@@ -103,6 +103,14 @@ def _run_sqlite_startup_migrations() -> None:
         ],
         "hospital_staff": [
             ("password_reset_required", "BOOLEAN DEFAULT 1"),
+            ("ward", "TEXT"),
+            ("is_department_supervisor", "BOOLEAN DEFAULT 0"),
+        ],
+        "hospital_shifts": [
+            ("ward", "TEXT"),
+        ],
+        "hospital_alert_deliveries": [
+            ("provider", "TEXT"),
         ],
     }
 
@@ -154,11 +162,26 @@ def _run_sqlite_startup_migrations() -> None:
                     logger.info("SQLite startup migration added column %s.%s", table_name, col_name)
 
 
+def _run_postgresql_startup_migrations() -> None:
+    if not DB_URL.startswith(("postgresql://", "postgres://", "postgresql+")):
+        return
+    migrations = (
+        "ALTER TABLE hospital_staff ADD COLUMN IF NOT EXISTS ward VARCHAR(100)",
+        "ALTER TABLE hospital_staff ADD COLUMN IF NOT EXISTS is_department_supervisor BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE hospital_shifts ADD COLUMN IF NOT EXISTS ward VARCHAR(100)",
+        "ALTER TABLE hospital_alert_deliveries ADD COLUMN IF NOT EXISTS provider VARCHAR(20)",
+    )
+    with engine.begin() as conn:
+        for statement in migrations:
+            conn.execute(text(statement))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs("/medice", exist_ok=True)
     Base.metadata.create_all(engine)
     _run_sqlite_startup_migrations()
+    _run_postgresql_startup_migrations()
     yield
 
 app = FastAPI(title="ThronomedICE Vital Signs API", version="2.1", lifespan=lifespan)

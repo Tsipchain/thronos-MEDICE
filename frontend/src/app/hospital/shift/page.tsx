@@ -107,7 +107,12 @@ export default function HospitalShiftPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const [currentStaff, currentShift] = await Promise.all([getHospitalMe(), getCurrentHospitalShift()]);
+      const currentStaff = await getHospitalMe();
+      if (currentStaff.role === 'admin') {
+        router.replace('/hospital/admin');
+        return;
+      }
+      const currentShift = await getCurrentHospitalShift();
       setStaff(currentStaff);
       setShift(currentShift);
     } catch (reason: any) {

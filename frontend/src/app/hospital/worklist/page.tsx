@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   acknowledgeHospitalAlert,
   assignHospitalBed,
@@ -10,6 +10,7 @@ import {
   getHospitalAlerts,
   getHospitalBeds,
   getHospitalMe,
+  getHospitalPushVapidPublicKey,
   getHospitalToken,
   HospitalAlert,
   HospitalBed,
@@ -20,6 +21,8 @@ import {
   releaseHospitalBed,
   releaseHospitalBedByInventory,
   resolveHospitalAlert,
+  removeHospitalPushSubscription,
+  saveHospitalPushSubscription,
 } from '@/lib/hospitalApi';
 import { useRouter } from 'next/navigation';
 
@@ -31,6 +34,12 @@ function statusCode(error: unknown): number | undefined {
 
 function displayDate(value: string | null | undefined): string {
   return value ? new Date(value).toLocaleString('el-GR') : '—';
+}
+
+function decodeVapidKey(value: string): Uint8Array {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+  const raw = window.atob(padded);
+  return Uint8Array.from(raw, character => character.charCodeAt(0));
 }
 
 const scopeLabels: Record<string, string> = {
@@ -54,35 +63,26 @@ export default function HospitalWorklistPage() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState('unsupported');
+  const [pushStatus, setPushStatus] = useState('unknown');
   const [bedWard, setBedWard] = useState('');
   const [bedCode, setBedCode] = useState('');
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
-  const [staffRole, setStaffRole] = useState<'admin' | 'nurse' | 'doctor'>('nurse');
-  const observedAlertIds = useRef<Set<number> | null>(null);
-
+  const [staffRole, setStaffRole] = useState<'nurse' | 'doctor'>('nurse');
   const refresh = useCallback(async () => {
     try {
       const currentStaff = await getHospitalMe();
+      if (currentStaff.role === 'admin') {
+        router.replace('/hospital/admin');
+        return;
+      }
       const [nextAlerts, nextBeds] = await Promise.all([getHospitalAlerts(), getHospitalBeds()]);
       setStaff(currentStaff);
       setAlerts(nextAlerts);
       setBeds(nextBeds);
       setPageError('');
 
-      const previous = observedAlertIds.current;
-      if (previous && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        for (const alert of nextAlerts) {
-          if (!previous.has(alert.id)) {
-            new Notification('Νέα παρατήρηση MEDICE', {
-              body: 'Υπάρχει νέα παρατήρηση θερμοκρασίας για έλεγχο. Συνδεθείτε στο MEDICE.',
-              tag: `medice-alert-${alert.id}`,
-            });
-          }
-        }
-      }
-      observedAlertIds.current = new Set(nextAlerts.map(alert => alert.id));
     } catch (error) {
       if (statusCode(error) === 401) {
         clearHospitalSession();
@@ -101,12 +101,33 @@ export default function HospitalWorklistPage() {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       setNotificationPermission(Notification.permission);
     }
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window) {
+      void navigator.serviceWorker.getRegistration('/hospital/').then(async registration => {
+        const subscription = await registration?.pushManager.getSubscription();
+        setPushStatus(subscription ? 'registered' : 'unregistered');
+      }).catch(() => setPushStatus('unavailable'));
+    } else {
+      setPushStatus('unavailable');
+    }
     void refresh();
     const timer = window.setInterval(() => void refresh(), 15000);
     return () => window.clearInterval(timer);
   }, [refresh, router]);
 
-  function signOut() {
+  async function signOut() {
+    let subscription: PushSubscription | null = null;
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration('/hospital/');
+      subscription = await registration?.pushManager.getSubscription() || null;
+      const value = subscription?.toJSON();
+      if (subscription && value?.endpoint && value.keys?.p256dh && value.keys?.auth) {
+        await removeHospitalPushSubscription({
+          endpoint: value.endpoint,
+          keys: { p256dh: value.keys.p256dh, auth: value.keys.auth },
+        });
+      }
+    } catch { /* the server-side account remains protected by sign-out and subscription expiry */ }
+    try { await subscription?.unsubscribe(); } catch { /* the app session is still cleared below */ }
     clearHospitalSession();
     router.replace('/hospital/login');
   }
@@ -232,12 +253,47 @@ export default function HospitalWorklistPage() {
   }
 
   async function enableNotifications() {
-    if (!('Notification' in window)) {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
       setNotificationPermission('unsupported');
+      setPushStatus('unavailable');
+      setPageError('Η συσκευή ή το πρόγραμμα περιήγησης δεν υποστηρίζει push ειδοποιήσεις PWA. Η λίστα παραμένει διαθέσιμη όσο η εφαρμογή είναι ανοιχτή.');
       return;
     }
-    const permission = await Notification.requestPermission();
-    setNotificationPermission(permission);
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const isInstalled = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (isIos && !isInstalled) {
+      setPageError('Σε iPhone/iPad οι ειδοποιήσεις push λειτουργούν όταν το MEDICE έχει προστεθεί στην Αρχική οθόνη και ανοίγει ως εφαρμογή.');
+      return;
+    }
+    setPageError('');
+    try {
+      const permission = await Notification.requestPermission();
+      setNotificationPermission(permission);
+      if (permission !== 'granted') {
+        setPushStatus(permission === 'denied' ? 'denied' : 'unregistered');
+        return;
+      }
+      const registration = await navigator.serviceWorker.register('/medice-hospital-sw.js', { scope: '/hospital/' });
+      await navigator.serviceWorker.ready;
+      const vapid = await getHospitalPushVapidPublicKey();
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidKey(vapid.public_key) as BufferSource,
+        });
+      }
+      const value = subscription.toJSON();
+      if (!value.endpoint || !value.keys?.p256dh || !value.keys?.auth) {
+        throw new Error('Το πρόγραμμα περιήγησης δεν επέστρεψε πλήρη στοιχεία εγγραφής push.');
+      }
+      await saveHospitalPushSubscription({ endpoint: value.endpoint, keys: { p256dh: value.keys.p256dh, auth: value.keys.auth } });
+      setPushStatus('registered');
+      setMessage('Οι push ειδοποιήσεις ενεργοποιήθηκαν για αυτή τη συσκευή. Το μήνυμα δεν περιέχει στοιχεία ασθενή.');
+    } catch (error) {
+      setPushStatus('failed');
+      setPageError(error instanceof Error ? error.message : 'Δεν ολοκληρώθηκε η εγγραφή push. Έλεγξε τη ρύθμιση VAPID του περιβάλλοντος.');
+    }
   }
 
   const canManagePreferences = Boolean(patient?.allowed_scopes.includes('preferences') || patient?.allowed_scopes.includes('care_summary'));
@@ -248,7 +304,7 @@ export default function HospitalWorklistPage() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div><Link href="/hospital" className="font-bold text-slate-950">🏥 ThronomedICE</Link><p className="text-xs text-slate-500">Νοσηλευτικό περιβάλλον · τοπική λειτουργία MEDICE</p></div>
-          <div className="flex items-center gap-3 text-sm"><span className="hidden text-slate-600 sm:inline">{staff ? `${staff.name} · ${staff.hospital_name || `Νοσοκομείο ${staff.hospital_id}`}` : 'Φόρτωση λογαριασμού…'}</span><Link href="/hospital/shift" className="rounded-lg bg-cyan-900 px-3 py-2 font-semibold text-white">Βάρδια & φάκελος</Link><button onClick={signOut} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700">Έξοδος</button></div>
+          <div className="flex items-center gap-3 text-sm"><span className="hidden text-slate-600 sm:inline">{staff ? `${staff.name} · ${staff.hospital_name || `Νοσοκομείο ${staff.hospital_id}`}` : 'Φόρτωση λογαριασμού…'}</span>{staff?.role === 'admin' && <Link href="/hospital/admin" className="rounded-lg border border-cyan-800 px-3 py-2 font-semibold text-cyan-900">Προσωπικό & βάρδιες</Link>}{staff?.is_department_supervisor && <Link href="/hospital/department" className="rounded-lg border border-cyan-800 px-3 py-2 font-semibold text-cyan-900">Το τμήμα μου</Link>}<Link href="/hospital/shift" className="rounded-lg bg-cyan-900 px-3 py-2 font-semibold text-white">Βάρδια & φάκελος</Link><button onClick={() => void signOut()} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700">Έξοδος</button></div>
         </div>
       </header>
 
@@ -263,14 +319,16 @@ export default function HospitalWorklistPage() {
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div><h1 className="text-xl font-bold text-slate-950">Λίστα παρατηρήσεων</h1><p className="mt-1 text-sm text-slate-600">Ανανέωση ανά 15 δευτερόλεπτα όσο η οθόνη είναι ανοιχτή.</p></div>
-              {notificationPermission === 'default' && <button onClick={enableNotifications} className="rounded-lg border border-cyan-800 px-3 py-2 text-xs font-semibold text-cyan-900">Ενεργοποίηση ειδοποιήσεων browser</button>}
-              {notificationPermission === 'granted' && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">Ειδοποιήσεις browser ενεργές</span>}
+              {pushStatus !== 'registered' && pushStatus !== 'unavailable' && notificationPermission !== 'denied' && <button onClick={() => void enableNotifications()} className="rounded-lg border border-cyan-800 px-3 py-2 text-xs font-semibold text-cyan-900">Ενεργοποίηση push στο PWA</button>}
+              {pushStatus === 'registered' && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">Push εγγεγραμμένο στη συσκευή</span>}
+              {pushStatus === 'unavailable' && <span className="text-xs text-slate-500">Push μη διαθέσιμο σε αυτό το περιβάλλον</span>}
             </div>
             {alerts.length === 0 ? <p className="mt-5 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">Δεν υπάρχουν ενεργές παρατηρήσεις με διαθέσιμη συγκατάθεση.</p> :
               <div className="mt-4 space-y-3">{alerts.map(alert => <article key={alert.id} className="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold text-slate-950">{alert.patient_name}</p><p className="mt-1 text-sm text-slate-700">Παρατήρηση θερμοκρασίας: <strong>{alert.value_celsius.toFixed(1)}°C</strong></p><p className="mt-1 text-xs text-slate-500">{displayDate(alert.created_at)} · {alert.status === 'open' ? 'Νέα' : 'Έχει αναληφθεί'}</p><p className="mt-1 text-xs text-slate-500">Ειδοποίηση: {alert.notification_status === 'provider_accepted' ? `ο πάροχος FCM την αποδέχθηκε ${alert.notification_provider_accepted_at ? `στις ${displayDate(alert.notification_provider_accepted_at)}` : ''} (χωρίς επιβεβαίωση παραλαβής στη συσκευή)` : alert.notification_status === 'queued' ? 'σε αναμονή αποστολής' : alert.notification_status === 'not_configured' ? 'η αποστολή push δεν έχει ρυθμιστεί' : alert.notification_status === 'failed' ? 'αποτυχία αποστολής' : alert.notification_status === 'not_registered' ? 'δεν έχει καταχωριστεί συσκευή προσωπικού' : 'δεν υπάρχει καταγραφή αποστολής'}</p>{alert.acknowledged_at && <p className="mt-1 text-xs text-slate-500">Ανάληψη από # {alert.acknowledged_by} · {displayDate(alert.acknowledged_at)}</p>}</div><div className="flex gap-2">{alert.status === 'open' && <button disabled={busy} onClick={() => void changeAlert(alert.id, 'acknowledge')} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Ανάληψη</button>}<button disabled={busy} onClick={() => void changeAlert(alert.id, 'resolve')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">Ολοκλήρωση</button></div></div>
+                <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold text-slate-950">{alert.patient_name}</p><p className="mt-1 text-sm text-slate-700">Παρατήρηση θερμοκρασίας: <strong>{alert.value_celsius.toFixed(1)}°C</strong></p><p className="mt-1 text-xs text-slate-500">{displayDate(alert.created_at)} · {alert.status === 'open' ? 'Νέα' : 'Έχει αναληφθεί'}</p><p className="mt-1 text-xs text-slate-500">Ειδοποίηση: {alert.notification_status === 'provider_accepted' ? `ο πάροχος ${alert.notification_provider || 'push'} την αποδέχθηκε ${alert.notification_provider_accepted_at ? `στις ${displayDate(alert.notification_provider_accepted_at)}` : ''} (χωρίς επιβεβαίωση παραλαβής στη συσκευή)` : alert.notification_status === 'queued' ? 'σε αναμονή αποστολής' : alert.notification_status === 'not_configured' ? 'η αποστολή push δεν έχει ρυθμιστεί' : alert.notification_status === 'failed' ? 'αποτυχία αποστολής' : alert.notification_status === 'not_registered' ? 'δεν έχει καταχωριστεί συσκευή προσωπικού' : 'δεν υπάρχει καταγραφή αποστολής'}</p>{alert.acknowledged_at && <p className="mt-1 text-xs text-slate-500">Ανάληψη από # {alert.acknowledged_by} · {displayDate(alert.acknowledged_at)}</p>}</div><div className="flex gap-2">{alert.status === 'open' && <button disabled={busy} onClick={() => void changeAlert(alert.id, 'acknowledge')} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Ανάληψη</button>}<button disabled={busy} onClick={() => void changeAlert(alert.id, 'resolve')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">Ολοκλήρωση</button></div></div>
               </article>)}</div>}
-            {notificationPermission === 'denied' && <p className="mt-3 text-xs text-slate-500">Οι ειδοποιήσεις browser είναι αποκλεισμένες από τις ρυθμίσεις της συσκευής. Η λίστα συνεχίζει να ανανεώνεται όσο μένει ανοιχτή.</p>}
+            <p className="mt-3 text-xs text-slate-500">Οι ειδοποιήσεις είναι γενικές και ζητούν έλεγχο στη σύνδεση του MEDICE· δεν περιέχουν στοιχεία ασθενή και δεν αποτελούν απόδειξη παραλαβής ή υπηρεσία επείγουσας κλήσης. Η λίστα ανανεώνεται ανά 15 δευτερόλεπτα όσο η εφαρμογή είναι ανοιχτή.</p>
+            {notificationPermission === 'denied' && <p className="mt-2 text-xs text-amber-800">Οι ειδοποιήσεις έχουν αποκλειστεί από τις ρυθμίσεις της συσκευής. Άλλαξέ το από τις ρυθμίσεις εφαρμογής και άνοιξε ξανά το PWA.</p>}
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -306,7 +364,7 @@ export default function HospitalWorklistPage() {
         {staff?.role === 'admin' && <section className="mt-5 grid gap-5 lg:grid-cols-2">
           <form onSubmit={addBed} className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="font-bold text-slate-950">Προσθήκη κλίνης MEDICE</h2><p className="mt-1 text-sm text-slate-600">Ο κατάλογος παραμένει τοπικός μέχρι να υπάρξει εγκεκριμένη διασύνδεση νοσοκομείου.</p><div className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"><input required value={bedWard} onChange={event => setBedWard(event.target.value)} placeholder="Πτέρυγα" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><input required value={bedCode} onChange={event => setBedCode(event.target.value)} placeholder="Κωδικός κλίνης" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><button disabled={busy} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Προσθήκη</button></div></form>
 
-          <form onSubmit={addStaff} className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="font-bold text-slate-950">Λογαριασμός προσωπικού</h2><p className="mt-1 text-sm text-slate-600">Ατομικός λογαριασμός. Ο προσωρινός κωδικός δεν αποστέλλεται από την εφαρμογή.</p><div className="mt-3 grid gap-2 sm:grid-cols-2"><input required minLength={2} value={staffName} onChange={event => setStaffName(event.target.value)} placeholder="Ονοματεπώνυμο" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><input required type="email" value={staffEmail} onChange={event => setStaffEmail(event.target.value)} placeholder="Email εργασίας" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><input required minLength={12} type="password" autoComplete="new-password" value={staffPassword} onChange={event => setStaffPassword(event.target.value)} placeholder="Προσωρινός κωδικός · 12+ χαρακτήρες" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><select value={staffRole} onChange={event => setStaffRole(event.target.value as 'admin' | 'nurse' | 'doctor')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="nurse">Νοσηλευτής</option><option value="doctor">Γιατρός</option><option value="admin">Διαχειριστής</option></select></div><button disabled={busy} className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Δημιουργία λογαριασμού</button></form>
+          <form onSubmit={addStaff} className="rounded-2xl border border-slate-200 bg-white p-5"><h2 className="font-bold text-slate-950">Λογαριασμός προσωπικού</h2><p className="mt-1 text-sm text-slate-600">Ατομικός λογαριασμός. Ο προσωρινός κωδικός δεν αποστέλλεται από την εφαρμογή.</p><div className="mt-3 grid gap-2 sm:grid-cols-2"><input required minLength={2} value={staffName} onChange={event => setStaffName(event.target.value)} placeholder="Ονοματεπώνυμο" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><input required type="email" value={staffEmail} onChange={event => setStaffEmail(event.target.value)} placeholder="Email εργασίας" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><input required minLength={12} type="password" autoComplete="new-password" value={staffPassword} onChange={event => setStaffPassword(event.target.value)} placeholder="Προσωρινός κωδικός · 12+ χαρακτήρες" className="rounded-lg border border-slate-300 px-3 py-2 text-sm"/><select value={staffRole} onChange={event => setStaffRole(event.target.value as 'nurse' | 'doctor')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><option value="nurse">Νοσηλευτής</option><option value="doctor">Γιατρός</option></select></div><button disabled={busy} className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Δημιουργία λογαριασμού</button></form>
         </section>}
 
         <p className="mt-5 text-xs leading-5 text-slate-500">Η ροή εργασίας και η αποθήκευση είναι έτοιμες για ελεγχόμενο staging. Ειδοποιήσεις λειτουργούν κατά την ανανέωση της ανοιχτής οθόνης· δεν έχει ρυθμιστεί background push σε Android/iOS. Χωρίς τελικότητα blockchain, εγκεκριμένη νοσοκομειακή σύνδεση και πραγματικές δοκιμές συσκευών, δεν ανοίγει χρήση πραγματικών ασθενών.</p>

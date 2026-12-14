@@ -19,7 +19,7 @@ export default function HospitalLoginPage() {
     try {
       const session = await hospitalLogin(email, password);
       setHospitalToken();
-      router.replace(session.password_reset_required ? '/hospital/change-password' : '/hospital/worklist');
+      router.replace(session.password_reset_required ? '/hospital/change-password' : session.staff.role === 'admin' ? '/hospital/admin' : session.staff.is_department_supervisor ? '/hospital/department' : '/hospital/worklist');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Η σύνδεση απέτυχε.');
     } finally {
